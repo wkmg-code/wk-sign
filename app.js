@@ -19,6 +19,9 @@ const askPage = async () => { const years = O.data?.years || []; O.data = { ...a
 const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '지금'}` : '', f.people.length ? '기안자 ' + f.people.join(', ') : '', f.company ? '회사 ' + f.company : '', f.kinds.length ? '종류 ' + f.kinds.join(', ') : '', f.min || f.max ? `금액 ${f.min ? won(f.min) + ' 이상' : ''}${f.min && f.max ? ' ' : ''}${f.max ? won(f.max) + ' 이하' : ''}` : '', f.status ? '상태 ' + f.status : '', ...f.words.map(g => '낱말 ' + g.join(' 또는 '))].filter(Boolean).join(' / ') || '조건 없음';
 const oldLoad = async () => { O.f = null; O.data = await rpc('old_search', { p_q: O.q, p_year: O.year ? +O.year : null, p_page: O.page }); };
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+// 게시할 때마다 버전과 날짜를 올린다. 푸터에 보인다.
+const VER = ['0.21', '2026-12-25'];
+$('foot').textContent = `WK마케팅그룹  |  WK Sign 버전 ${VER[0]} (${VER[1]})`;
 const C = window.WK_CONFIG || {};
 // 휴가가 승인되거나 회수되면 회사 캘린더를 바로 맞춘다. 실패해도 매일 보관 작업이 다시 맞춘다.
 const calendar = () => { if (C.files) fetch(C.files + '?leave=1', { mode: 'no-cors' }).catch(() => {}); };
