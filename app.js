@@ -10,7 +10,14 @@ const kindOf = d => d.kind === 'pay' && !d.payments.length || d.kind === 'seal' 
 const ACC = ['컨설팅지출', '수수료비용', '복리후생비(야근식대)', '복리후생비(기타식대)', '복리후생비(기타그외)', '여비교통비', '접대비', '회의비', '소모품비', '도서인쇄비', '통신비(우편발송)', '운반비(택배발송)', '차량유지비', '보험료', '교육운영비', '급여', '기타'];
 const LEAVE = { '연차': ['연차', 8], '오전 반차': ['연차', 4], '오후 반차': ['연차', 4], '경조휴가': ['경조휴가', 8], '대체휴무': ['대체휴무', 8] };
 let db, D, tab = 'box', open = null, kind = 'gen', F = {}, errs = [], busy = false, sub = '', q = '', armed = '', aud = null, feedKey = '', backKey = '', O = { q: '', year: '', page: 0, data: null, doc: null };
-const oldLoad = async () => { O.data = await rpc('old_search', { p_q: O.q, p_year: O.year ? +O.year : null, p_page: O.page }); };
+// 문장 검색: 서버의 AI가 문장을 조건으로만 바꾸고, 찾는 일은 데이터베이스가 내 권한으로 한다. AI를 못 쓰면 낱말 검색으로 넘어간다.
+async function askLoad() {
+  const { data, error } = await db.functions.invoke('ask', { body: { q: O.q } }); if (error || data?.error) { O.f = null; say((data?.error || '문장 해석을 하지 못했습니다.') + ' 낱말로 찾았습니다.'); return oldLoad(); }
+  O.f = data.filter; if (O.year) { O.f.from = O.year + '-01-01'; O.f.to = O.year + '-12-31'; } await askPage();
+}
+const askPage = async () => { const years = O.data?.years || []; O.data = { ...await rpc('find_docs', { p: { ...O.f, page: O.page } }), years }; };
+const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '지금'}` : '', f.people.length ? '기안자 ' + f.people.join(', ') : '', f.company ? '회사 ' + f.company : '', f.kinds.length ? '종류 ' + f.kinds.join(', ') : '', f.min || f.max ? `금액 ${f.min ? won(f.min) + ' 이상' : ''}${f.min && f.max ? ' ' : ''}${f.max ? won(f.max) + ' 이하' : ''}` : '', f.status ? '상태 ' + f.status : '', ...f.words.map(g => '낱말 ' + g.join(' 또는 '))].filter(Boolean).join(' / ') || '조건 없음';
+const oldLoad = async () => { O.f = null; O.data = await rpc('old_search', { p_q: O.q, p_year: O.year ? +O.year : null, p_page: O.page }); };
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 const C = window.WK_CONFIG || {};
 // 휴가가 승인되거나 회수되면 회사 캘린더를 바로 맞춘다. 실패해도 매일 보관 작업이 다시 맞춘다.
@@ -169,8 +176,8 @@ const V = {
       ${ccForm(true, d, [], false)}
       ${d.notes.length ? `<section class="sec"><h3>이력과 의견</h3>${d.notes.map(a => `<p style="padding:10px 4px;border-bottom:1px solid var(--line);white-space:pre-wrap">${esc(a.at || '')} ${esc(a.name)} ${esc([a.what, a.text].filter(Boolean).join(': '))}</p>`).join('')}</section>` : ''}<p class="sub" style="padding-top:18px">하이웍스에서 옮겨 온 기록입니다. 고칠 수 없습니다.</p>`; }
     const t = O.data, last = Math.max(0, Math.ceil(t.total / 50) - 1);
-    return `<div class="top"><h2>과거 기안 조회</h2></div><form class="act" id="oldfind"><input id="oq" aria-label="과거 기안 검색" placeholder="제목, 내용, 기안자, 문서번호 (여러 단어 가능)" value="${esc(O.q)}"><select id="oy" aria-label="연도"><option value="">전체 연도</option>${t.years.map(y => `<option ${String(y) === String(O.year) ? 'selected' : ''}>${y}</option>`).join('')}</select><button>검색</button></form>
-    <section class="sec"><h3>하이웍스에서 옮겨 온 문서 ${t.total.toLocaleString('ko-KR')}건</h3>${t.rows.map(d => `<button class="doc" data-old="${d.id}"><strong>${esc(d.title)}</strong><span class="r">${d.amount ? won(d.amount) : ''}</span><small>${esc([d.form, d.drafter, d.drafted, d.doc_no].filter(Boolean).join(', '))}</small><span class="st r">${esc(d.status || '')}</span></button>`).join('') || `<p class="none">${t.years.length ? '찾는 문서가 없습니다.' : '아직 옮겨 온 기안이 없거나, 볼 수 있는 기안이 없습니다.'}</p>`}
+    return `<div class="top"><h2>과거 기안 조회</h2></div><form class="act" id="oldfind"><input id="oq" aria-label="과거 기안 검색" placeholder="${C.ask ? '예: 작년에 김봉수가 올린 300만원 넘는 인쇄비' : '제목, 내용, 기안자, 문서번호 (여러 단어 가능)'}" value="${esc(O.q)}"><select id="oy" aria-label="연도"><option value="">전체 연도</option>${t.years.map(y => `<option ${String(y) === String(O.year) ? 'selected' : ''}>${y}</option>`).join('')}</select><button>검색</button></form>
+    <section class="sec"><h3>${O.f ? '찾은 기안' : '하이웍스에서 옮겨 온 문서'} ${t.total.toLocaleString('ko-KR')}건</h3>${O.f ? `<p class="sub" style="padding:12px 0">이렇게 찾았습니다: ${esc(askSay(O.f))}${t.priced ? `<br>금액이 읽힌 ${t.priced}건의 합계 ${won(t.sum)}` : ''}${O.f.min || O.f.max ? '<br>하이웍스 문서는 본문에서 금액을 읽은 것만 금액 조건에 걸립니다.' : ''}</p>` : ''}${t.rows.map(d => `<button class="doc" ${d.src === 'new' ? 'data-askopen' : 'data-old'}="${d.id}"><strong>${esc(d.title)}</strong><span class="r">${d.amount ? won(d.amount) : ''}</span><small>${esc([d.form, d.drafter, d.drafted, d.doc_no].filter(Boolean).join(', '))}</small><span class="st r">${esc(d.status || '')}</span></button>`).join('') || `<p class="none">${t.years.length ? '찾는 문서가 없습니다.' : '아직 옮겨 온 기안이 없거나, 볼 수 있는 기안이 없습니다.'}</p>`}
     ${last ? `<div class="act"><button data-oldpage="${O.page - 1}" ${O.page ? '' : 'disabled'}>이전</button><span style="align-self:center">${O.page + 1} / ${last + 1}</span><button data-oldpage="${O.page + 1}" ${O.page < last ? '' : 'disabled'}>다음</button></div>` : ''}</section><p class="sub" style="padding-top:18px">${me().see_old || me().role !== 'staff' ? '과거 품의를 전부 보고 있습니다.' : '본인이 기안했거나 결재·참조한 문서와, 나중에 참조로 더해진 문서만 보입니다.'}</p>`;
   },
   set() {
@@ -277,7 +284,7 @@ document.addEventListener('change', e => {
 document.addEventListener('submit', e => {
   e.preventDefault(); if (e.target.id === 'form') submit();
   else if (e.target.id === 'find') { q = $('q').value; draw(); }
-  else if (e.target.id === 'oldfind') { O.q = $('oq').value; O.year = $('oy').value; O.page = 0; run(oldLoad); }
+  else if (e.target.id === 'oldfind') { O.q = $('oq').value; O.year = $('oy').value; O.page = 0; run(C.ask && /\S\s+\S/.test(O.q) ? askLoad : oldLoad); }
   else if (e.target.id === 'grantform') { F.gy = $('g_year').value.trim(); run(() => rpc('grant_leave', { p_email: $('g_email').value, p_year: +$('g_year').value, p_days: Number($('g_days').value), p_kind: $('g_kind').value, p_note: $('g_note').value }), '연차 일수를 넣었습니다.'); }
   else if (e.target.id === 'recform') { const [k, h] = LEAVE[$('r_type').value]; run(() => rpc('record_leave', { p: { email: $('r_email').value, note: $('r_note').value, leave_days: $('r_day').value ? [{ day: $('r_day').value, kind: k, hours: h }] : [] } }).then(calendar), '휴가를 넣었습니다.'); }
   else if (e.target.id === 'holform') run(() => { if (!$('h_day').value || !$('h_name').value.trim()) throw new Error('날짜와 이름을 적어 주십시오.'); return rpc('set_holiday', { p_day: $('h_day').value, p_name: $('h_name').value }); }, '공휴일을 더했습니다.');
@@ -306,8 +313,9 @@ document.addEventListener('click', async e => {
   if (s.rmhol) return run(() => rpc('set_holiday', { p_day: s.rmhol, p_name: '' }), '공휴일에서 뺐습니다.');
   if (s.old) return run(async () => { O.doc = await rpc('old_doc', { p_id: +s.old }); }).then(() => scrollTo(0, 0));
   if ('oldback' in s) { O.doc = null; return draw(); }
-  if (s.oldpage) { O.page = +s.oldpage; return run(oldLoad).then(() => scrollTo(0, 0)); }
-  if (s.tab === 'old') { O.doc = null; open = null; tab = 'old'; return run(oldLoad); }
+  if (s.askopen) { tab = 'box'; open = +s.askopen; draw(); return scrollTo(0, 0); }
+  if (s.oldpage) { O.page = +s.oldpage; return run(O.f ? askPage : oldLoad).then(() => scrollTo(0, 0)); }
+  if (s.tab === 'old') { O.doc = null; open = null; tab = 'old'; return run(O.f ? askPage : oldLoad); }
   if ('clear' in s) { F = {}; errs = []; return draw(); }
   if ('noamend' in s) { delete F.amends; return draw(); }
   if ('saveline' in s) { const n = $('lname').value.trim(); return n ? run(() => rpc('save_line', { p_name: n, p_line: filled(lineNow()) }), `「${n}」 결재선을 저장했습니다.`) : say('결재선 이름을 적어 주십시오.'); }
