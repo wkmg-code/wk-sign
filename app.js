@@ -68,7 +68,7 @@ const findForm = year => `<form class="act" id="oldfind" role="search"><input id
 const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '지금'}` : '', f.people.length ? '기안자 ' + f.people.join(', ') : '', f.company ? '회사 ' + f.company : '', f.kinds.length ? '종류 ' + f.kinds.join(', ') : '', f.min || f.max ? `금액 ${f.min ? won(f.min) + ' 이상' : ''}${f.min && f.max ? ' ' : ''}${f.max ? won(f.max) + ' 이하' : ''}` : '', f.status ? '상태 ' + f.status : '', ...f.words.map(g => '낱말 ' + g.join(' 또는 '))].filter(Boolean).join(' / ') || '';
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 // 게시할 때마다 버전과 날짜를 올린다. 푸터에 보인다.
-const VER = ['0.39', '2026-12-25'];
+const VER = ['0.40', '2026-12-25'];
 $('foot').textContent = `WK마케팅그룹  |  WK Sign 버전 ${VER[0]} (${VER[1]})`;
 const C = window.WK_CONFIG || {};
 // 새 버전이 게시되면 스스로 새 화면으로 바꾼다. 기안을 쓰는 중이면 바꾸지 않고 알리기만 한다. index.html의 ?v= 숫자가 기준이다.
@@ -629,7 +629,7 @@ async function submit() {
   if (end && end.role !== '결재') e.push('결재선의 마지막은 합의가 아니라 결재');
   errs = err; if (err.length) { draw(); jump(err.find(x => x.s && document.querySelector(x.s))); return say(`${err.length}가지를 채워야 올릴 수 있습니다. 빨간 칸을 확인해 주십시오.`); }
   if (suring) return; suring = true; // 중복 지급을 묻는 사이에 한 번 더 눌러도 확인 창은 하나만 뜬다
-  try { const dup = p.payments.length ? await rpc('dup_pay', { p: p.payments }).catch(() => []) : []; if (!await sure(p, files, dup)) return; } finally { suring = false; }
+  try { const dup = p.payments.length ? await rpc('dup_pay', { p: p.payments, p_skip: p.amends || null }).catch(() => []) : []; if (!await sure(p, files, dup)) return; } finally { suring = false; }
   const ok = await run(async () => {
     const { data: { session } } = await db.auth.getSession(); if (!session) throw new Error('로그인을 확인하지 못했습니다. 인터넷 연결을 확인한 뒤 다시 눌러 주십시오.'); p.files = [];
     for (const f of files) {
