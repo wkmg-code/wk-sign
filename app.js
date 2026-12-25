@@ -9,24 +9,30 @@ const kindOf = d => d.kind === 'pay' && !d.payments.length || d.kind === 'seal' 
 // 하이웍스 회계지원에 등록되어 있던 계정과목 16종 그대로.
 const ACC = ['컨설팅지출', '수수료비용', '복리후생비(야근식대)', '복리후생비(기타식대)', '복리후생비(기타그외)', '여비교통비', '접대비', '회의비', '소모품비', '도서인쇄비', '통신비(우편발송)', '운반비(택배발송)', '차량유지비', '보험료', '교육운영비', '급여', '기타'];
 const LEAVE = { '연차': ['연차', 8], '오전 반차': ['연차', 4], '오후 반차': ['연차', 4], '경조휴가': ['경조휴가', 8], '대체휴무': ['대체휴무', 8] };
-let db, D, tab = 'box', open = null, kind = 'gen', F = {}, errs = [], busy = false, sub = '', q = '', armed = '', aud = null, feedKey = '', backKey = '', O = { q: '', year: '', page: 0, data: null, doc: null };
+let db, D, tab = 'box', open = null, kind = 'gen', F = {}, errs = [], busy = false, sub = '', armed = '', aud = null, feedKey = '', backKey = '', O = { q: '', year: '', page: 0, data: null, doc: null };
 // 문장 검색: 서버의 AI가 문장을 조건으로만 바꾸고, 찾는 일은 데이터베이스가 내 권한으로 한다. AI를 못 쓰면 낱말 검색으로 넘어간다.
 async function askTest() { const { data, error } = await db.functions.invoke('ask', { body: { q: '작년 300만원 이상 인쇄비' } }); if (error || data?.error || data.filter?.min !== 3000000) throw new Error('열쇠는 저장되어 있으나 연결 시험에 실패했습니다: ' + (data?.error || '검색 서버가 답하지 않습니다.')); }
 async function askLoad() {
   const { data, error } = await db.functions.invoke('ask', { body: { q: O.q } }); if (error || data?.error) { O.f = null; say((data?.error || '문장 해석을 하지 못했습니다.') + ' 낱말로 찾았습니다.'); return easyLoad(); }
-  O.f = data.filter; if (O.year) { O.f.from = O.year + '-01-01'; O.f.to = O.year + '-12-31'; } await askPage();
+  O.f = inYear(data.filter); await askPage();
 }
+// 검색창은 하나다. 새 문서와 하이웍스 문서를 함께 찾고, 볼 수 있는 문서만 나온다(find_docs).
 // AI 없이도 금액, 기간, 회사, 기안자 조건은 읽는다(find.js). 읽은 조건으로 한 건도 없으면 적은 글자 그대로 찾는다.
+const inYear = f => O.year ? { ...f, from: O.year + '-01-01', to: O.year + '-12-31' } : f;
 async function easyLoad() {
-  const f = Find(O.q, { today: today(), me: M(D.me).name, people: D.members.map(m => m.name), companies: D.companies.map(c => c.name) }); if (!f) return oldLoad();
-  O.f = f; if (O.year) { f.from = O.year + '-01-01'; f.to = O.year + '-12-31'; } if (!O.data) await oldLoad(), O.f = f; await askPage(); if (!O.data.total && !f.min && !f.max) await oldLoad();
+  const plain = { words: O.q.trim().split(/\s+/).filter(Boolean).map(w => [w]), people: [], from: null, to: null, min: null, max: null, company: null, kinds: [], status: null, sort: 'date' };
+  const f = Find(O.q, { today: today(), me: M(D.me).name, people: D.members.map(m => m.name), companies: D.companies.map(c => c.name) });
+  O.f = inYear(f || plain); await askPage(); if (f && !O.data.total && !f.min && !f.max) { O.f = inYear(plain); await askPage(); }
 }
-const askPage = async () => { const years = O.data?.years || []; O.data = { ...await rpc('find_docs', { p: { ...O.f, page: O.page } }), years }; };
-const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '지금'}` : '', f.people.length ? '기안자 ' + f.people.join(', ') : '', f.company ? '회사 ' + f.company : '', f.kinds.length ? '종류 ' + f.kinds.join(', ') : '', f.min || f.max ? `금액 ${f.min ? won(f.min) + ' 이상' : ''}${f.min && f.max ? ' ' : ''}${f.max ? won(f.max) + ' 이하' : ''}` : '', f.status ? '상태 ' + f.status : '', ...f.words.map(g => '낱말 ' + g.join(' 또는 '))].filter(Boolean).join(' / ') || '조건 없음';
-const oldLoad = async () => { O.f = null; O.data = await rpc('old_search', { p_q: O.q, p_year: O.year ? +O.year : null, p_page: O.page }); };
+const askPage = async () => {
+  O.years ??= (await rpc('old_search', { p_q: '', p_year: null, p_page: 0 })).years; O.data = await rpc('find_docs', { p: { ...O.f, page: O.page } });
+};
+const yearsAll = () => [...new Set([+today().slice(0, 4), ...(O.years || []), ...D.docs.map(d => +kst(d.created_at).slice(0, 4))])].sort((a, b) => b - a);
+const findForm = year => `<form class="act" id="oldfind" role="search"><input id="oq" aria-label="문서 검색" placeholder="${C.ask ? '예: 작년에 김봉수가 올린 300만원 넘는 인쇄비' : '예: 천만원 이상, 작년 인쇄비, 기안자, 문서번호'}" value="${esc(tab === 'old' ? O.q : '')}">${year ? `<select id="oy" aria-label="연도"><option value="">전체 연도</option>${yearsAll().map(y => `<option ${String(y) === String(O.year) ? 'selected' : ''}>${y}</option>`).join('')}</select>` : ''}<button>검색</button></form>`;
+const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '지금'}` : '', f.people.length ? '기안자 ' + f.people.join(', ') : '', f.company ? '회사 ' + f.company : '', f.kinds.length ? '종류 ' + f.kinds.join(', ') : '', f.min || f.max ? `금액 ${f.min ? won(f.min) + ' 이상' : ''}${f.min && f.max ? ' ' : ''}${f.max ? won(f.max) + ' 이하' : ''}` : '', f.status ? '상태 ' + f.status : '', ...f.words.map(g => '낱말 ' + g.join(' 또는 '))].filter(Boolean).join(' / ') || '';
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 // 게시할 때마다 버전과 날짜를 올린다. 푸터에 보인다.
-const VER = ['0.24', '2026-12-25'];
+const VER = ['0.25', '2026-12-25'];
 $('foot').textContent = `WK마케팅그룹  |  WK Sign 버전 ${VER[0]} (${VER[1]})`;
 const C = window.WK_CONFIG || {};
 // 새 버전이 게시되면 스스로 새 화면으로 바꾼다. 기안을 쓰는 중이면 바꾸지 않고 알리기만 한다. index.html의 ?v= 숫자가 기준이다.
@@ -53,7 +59,7 @@ async function blobUrl(name, args) {
 // 본문 그림은 문서를 열면 차례로 불러와 제자리에 보여 준다. 못 불러오면 「보기」 단추를 그대로 둔다.
 const PICS = {};
 async function pics() {
-  const d = tab === 'old' && O.doc; if (!d || !d.images?.length || !C.files) return;
+  const d = tab === 'old' && !open && O.doc; if (!d || !d.images?.length || !C.files) return;
   for (const [i, f] of d.images.entries()) {
     const k = d.id + ':' + i; if (!typeOf(f.name)?.startsWith('image/')) continue;
     try { PICS[k] ??= await blobUrl(f.name, { p_old: true, p_id: d.id, p_idx: d.files.length + i }); } catch { continue; }
@@ -225,7 +231,7 @@ function leaveBottom() {
     + `<section class="sec"><h3>전사 휴가 일정</h3>${Object.keys(by).sort().slice(0, 60).map(day => `<div class="pay"><span><strong>${+day.slice(5, 7)}월 ${+day.slice(8)}일 (${wd(day)})</strong></span><span>${by[day].map(l => esc(M(l.email).name) + (Number(l.hours) < 8 ? ` ${Number(l.hours)}시간` : '') + (l.status === '진행' ? ' (결재 중)' : '')).join(', ')}</span></div>`).join('') || '<p class="none">잡힌 휴가가 없습니다.</p>'}</section>`;
 }
 // 위쪽 메뉴는 결재함과 기안하기뿐이고, 나머지는 결재함에서 들어간다.
-const more = () => [['old', '과거 기안 조회'], ...(!staff() && Object.values(D.final).includes(D.me) ? [['send', '이체 예정']] : [])];
+const more = () => !staff() && Object.values(D.final).includes(D.me) ? [['send', '이체 예정']] : [];
 // 관리자 메뉴: 경영지원과 관리자에게만 보인다. 직원·권한과 연결 열쇠는 관리자만 본다. 권한은 데이터베이스에서 한 번 더 막는다.
 const ADM = () => [['lv', '휴가 부여'], ['send', '이체 예정'], ...(me().role === 'admin' ? [['mem', '직원과 권한']] : []), ['pj', '귀속'], ['set', me().role === 'admin' ? '기록과 연결' : '기록 점검']];
 const inAdm = () => staff() && ['lv', 'send', 'mem', 'member', 'pj', 'set'].includes(tab);
@@ -234,8 +240,8 @@ const admTop = h => inAdm() ? `<div class="top"><h2>관리자</h2></div><div cla
 
 const V = {
   box() {
-    const s = q.trim().toLowerCase(), hit = d => !s || [d.title, d.doc_no, d.project, M(d.drafter).name, ...d.payments.map(p => p.payee)].join(' ').toLowerCase().includes(s), a = D.docs.filter(hit);
-    return `<div class="top"><h2>결재함</h2><button class="go" data-tab="new">새로 기안하기</button></div><form class="act" id="find"><input id="q" aria-label="문서 검색" placeholder="제목, 문서번호, 기안자, 받는 곳, 귀속" value="${esc(q)}"><button>검색</button></form><div class="kinds" style="margin:14px 0 0">${more().map(([k, l]) => `<button data-tab="${k}">${l}</button>`).join('')}</div>`
+    const a = D.docs;
+    return `<div class="top"><h2>결재함</h2><button class="go" data-tab="new">새로 기안하기</button></div>${findForm(false)}${more().length ? `<div class="kinds" style="margin:14px 0 0">${more().map(([k, l]) => `<button data-tab="${k}">${l}</button>`).join('')}</div>` : ''}`
       + list('내가 처리할 문서', a.filter(mine), '현재 결재하거나 합의할 문서가 없습니다.') + list('내가 올린 문서', a.filter(d => d.drafter === D.me), '올린 문서가 없습니다.')
       + list('참조된 문서', a.filter(d => ccs(d).includes(D.me)), '참조된 문서가 없습니다.') + list('그 밖에 볼 수 있는 문서', a.filter(d => d.drafter !== D.me && !mine(d) && !ccs(d).includes(D.me)), '해당 문서가 없습니다.');
   },
@@ -280,9 +286,10 @@ const V = {
       ${ccForm(true, d, [], false)}
       ${d.notes.length ? `<section class="sec"><h3>이력과 의견</h3>${d.notes.map(a => logRow((a.at || '').slice(0, 16), a.name, a.what || a.text, a.what ? a.text : '')).join('')}</section>` : ''}<p class="sub" style="padding-top:18px">하이웍스에서 옮겨 온 기록입니다. 고칠 수 없습니다.</p>`; }
     const t = O.data, last = Math.max(0, Math.ceil(t.total / 50) - 1);
-    return `<div class="top"><h2>과거 기안 조회</h2></div><form class="act" id="oldfind"><input id="oq" aria-label="과거 기안 검색" placeholder="${C.ask ? '예: 작년에 김봉수가 올린 300만원 넘는 인쇄비' : '예: 천만원 이상, 작년 인쇄비, 문서번호'}" value="${esc(O.q)}"><select id="oy" aria-label="연도"><option value="">전체 연도</option>${t.years.map(y => `<option ${String(y) === String(O.year) ? 'selected' : ''}>${y}</option>`).join('')}</select><button>검색</button></form>
-    <section class="sec"><h3>${O.f ? '찾은 기안' : '하이웍스에서 옮겨 온 문서'} ${t.total.toLocaleString('ko-KR')}건</h3>${O.f ? `<p class="sub" style="padding:12px 0">이렇게 찾았습니다: ${esc(askSay(O.f))}${t.priced ? `<br>금액이 읽힌 ${t.priced}건의 합계 ${won(t.sum)}` : ''}${O.f.min || O.f.max ? '<br>하이웍스 문서는 본문에서 금액을 읽은 것만 금액 조건에 걸립니다.' : ''}</p>` : ''}${t.rows.map(d => `<button class="doc" ${d.src === 'new' ? 'data-askopen' : 'data-old'}="${d.id}"><strong>${esc(d.title)}</strong><span class="r">${d.amount ? won(d.amount) : ''}</span><small>${esc([d.form, d.drafter, d.drafted, d.doc_no].filter(Boolean).join(', '))}</small><span class="st r">${esc(d.status || '')}</span></button>`).join('') || `<p class="none">${t.years.length ? '찾는 문서가 없습니다.' : '아직 옮겨 온 기안이 없거나, 볼 수 있는 기안이 없습니다.'}</p>`}
-    ${last ? `<div class="act"><button data-oldpage="${O.page - 1}" ${O.page ? '' : 'disabled'}>이전</button><span style="align-self:center">${O.page + 1} / ${last + 1}</span><button data-oldpage="${O.page + 1}" ${O.page < last ? '' : 'disabled'}>다음</button></div>` : ''}</section><p class="sub" style="padding-top:18px">${me().see_old || me().role !== 'staff' ? '과거 품의를 전부 보고 있습니다.' : '본인이 기안했거나 결재·참조한 문서와, 나중에 참조로 더해진 문서만 보입니다.'}</p>`;
+    const say1 = askSay(O.f), own = d => d.src === 'new' && D.docs.find(x => +x.id === +d.id);
+    return `<button data-tab="box">결재함으로</button><div class="top" style="margin-top:22px"><h2>문서 검색</h2></div>${findForm(true)}
+    <section class="sec"><h3>${say1 ? '찾은 문서' : '볼 수 있는 문서'} ${t.total.toLocaleString('ko-KR')}건</h3>${say1 ? `<p class="sub" style="padding:12px 0">이렇게 찾았습니다: ${esc(say1)}${t.priced ? `<br>금액이 읽힌 ${t.priced.toLocaleString('ko-KR')}건의 합계 ${won(t.sum)}` : ''}${O.f.min || O.f.max ? '<br>하이웍스 문서는 본문에서 금액을 읽은 것만 금액 조건에 걸립니다.' : ''}</p>` : ''}${t.rows.map(d => `<button class="doc" ${d.src === 'new' ? 'data-askopen' : 'data-old'}="${d.id}"><strong>${esc(d.title)}</strong><span class="r">${d.amount ? won(d.amount) : ''}</span><small>${esc([d.src === 'old' ? '하이웍스' : '', d.form, d.drafter, d.drafted, d.doc_no].filter(Boolean).join(', '))}</small><span class="st r ${d.status === '진행' ? 'on' : ''}">${esc(own(d) ? state(own(d)) : d.status || '')}</span></button>`).join('') || '<p class="none">찾는 문서가 없습니다.</p>'}
+    ${last ? `<div class="act"><button data-oldpage="${O.page - 1}" ${O.page ? '' : 'disabled'}>이전</button><span style="align-self:center">${O.page + 1} / ${last + 1}</span><button data-oldpage="${O.page + 1}" ${O.page < last ? '' : 'disabled'}>다음</button></div>` : ''}</section><p class="sub" style="padding-top:18px">${me().see_old || me().role !== 'staff' ? '하이웍스에서 옮겨 온 문서는 전부 보고 있습니다.' : '본인이 기안했거나 결재·참조한 문서와, 나중에 참조로 더해진 문서만 보입니다.'}</p>`;
   },
   mem() { return me().role !== 'admin' ? V.lv() : `${admTop()}<section class="sec"><h3>회사별 최종 결재자</h3><div class="form" style="padding-top:14px">${D.companies.map(c => `<label for="fin_${esc(c.code)}">${esc(c.name)}<select id="fin_${esc(c.code)}" data-fin="${esc(c.code)}">${D.members.filter(m => m.active).map(m => `<option value="${esc(m.email)}" ${D.final[c.code] === m.email ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>`).join('')}</div></section>
     <section class="sec"><h3>직원 ${D.members.length}명</h3>${D.members.map(m => { const u = leaveUse(m.email); return `<button class="doc" data-member="${esc(m.email)}"><strong>${esc(m.name)}</strong><span class="r">${m.no_leave ? '' : `연차 ${u.total ?? '미등록'}`}</span><small>${esc(CO(m.company))}, ${esc(m.dept)}, ${esc(m.email)}</small><span class="st r">${m.active ? { staff: '직원', support: '경영지원', admin: '관리자' }[m.role] : '사용 중지'}</span></button>`; }).join('')}<br><button data-member="">직원 추가</button></section>
@@ -293,7 +300,7 @@ const V = {
   set() {
     const adm = me().role === 'admin';
     return `${admTop()}<section class="sec"><h3>기록 점검</h3><p style="padding:14px 0">올린 문서의 내용과 이력이 올린 때와 같은지 전부 다시 계산해 봅니다.</p><button data-audit>지금 점검</button>${aud ? `<p style="padding-top:14px" class="${aud.bad_docs.length || aud.bad_rows || aud.gaps ? 'err' : ''}">${aud.bad_docs.length || aud.bad_rows || aud.gaps ? `이상이 있습니다. 내용이 달라진 문서 ${aud.bad_docs.length}건${aud.bad_docs.length ? ' (' + esc(aud.bad_docs.join(', ')) + ')' : ''}, 달라진 이력 ${aud.bad_rows}줄, 빠진 이력 ${aud.gaps}줄.` : `문서 ${aud.docs}건, 이력 ${aud.rows}줄이 모두 올린 때와 같습니다.`}${aud.head ? `<br><small>마지막 이력의 지문 ${esc(aud.head)}</small>` : ''}</p>` : ''}</section>
-    ${adm ? `<section class="sec"><h3>문장 검색 (Claude API)</h3><p style="padding:14px 0">${C.ask ? '열쇠가 등록되어 있습니다. 과거 기안 조회에서 「작년에 김봉수가 올린 300만원 넘는 인쇄비」처럼 찾을 수 있습니다.' : '열쇠를 넣으면 과거 기안을 문장으로 찾을 수 있습니다. 지금은 금액, 기간, 회사, 기안자 조건과 낱말만 알아듣습니다.'} 모델은 Claude Haiku 5.5입니다. AI에는 질문 문장과 오늘 날짜, 직원·회사 이름만 보내고 기안 내용은 보내지 않습니다.</p>
+    ${adm ? `<section class="sec"><h3>문장 검색 (Claude API)</h3><p style="padding:14px 0">${C.ask ? '열쇠가 등록되어 있습니다. 결재함 검색창에서 「작년에 김봉수가 올린 300만원 넘는 인쇄비」처럼 찾을 수 있습니다.' : '열쇠를 넣으면 문서를 문장으로 찾을 수 있습니다. 지금은 금액, 기간, 회사, 기안자 조건과 낱말만 알아듣습니다.'} 모델은 Claude Haiku 5.5입니다. AI에는 질문 문장과 오늘 날짜, 직원·회사 이름만 보내고 기안 내용은 보내지 않습니다.</p>
       <form class="act" id="askform" autocomplete="off"><input id="askkey" type="password" autocomplete="off" aria-label="Claude API 열쇠" placeholder="${C.ask ? '새 열쇠로 바꿀 때만 입력' : 'sk-ant-로 시작하는 열쇠'}"><button class="go">저장하고 시험</button></form>
       <p class="sub">열쇠는 암호화해 보관하며 화면에 다시 보이지 않습니다.${C.ask ? ' <button type="button" data-asktest>연결 시험</button> <button type="button" data-askoff>열쇠 지우기</button>' : ''}</p></section>
     <section class="sec"><h3>재무 시트 연결</h3><p style="padding:14px 0">재무 시트의 스크립트가 결재가 끝난 이체 건을 읽어 갈 때 쓰는 열쇠입니다. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p><button data-feedkey>열쇠 새로 만들기</button>${feedKey ? `<div class="act"><input readonly aria-label="새 열쇠" value="${esc(feedKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다. 재무 시트 스크립트 속성에만 넣고, 문서나 메일에는 적지 마십시오.</p>` : ''}</section>
@@ -395,9 +402,8 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('submit', e => {
   e.preventDefault(); if (e.target.id === 'form') submit();
-  else if (e.target.id === 'find') { q = $('q').value; draw(); }
   else if (e.target.id === 'askform') { const v = $('askkey').value.trim(); if (!v) return say('열쇠를 넣어 주십시오.'); $('askkey').value = ''; run(async () => { await rpc('set_ask_key', { p_key: v }); await askTest(); }, '열쇠를 저장했고 연결도 확인했습니다.').then(ok => ok || load().then(draw)); }
-  else if (e.target.id === 'oldfind') { O.q = $('oq').value; O.year = $('oy').value; O.page = 0; run(C.ask && /\S\s+\S/.test(O.q) ? askLoad : easyLoad); }
+  else if (e.target.id === 'oldfind') { O.q = $('oq').value; O.year = $('oy')?.value || ''; O.page = 0; run(async () => { await (C.ask && /\S\s+\S/.test(O.q) ? askLoad : easyLoad)(); O.doc = null; open = null; tab = 'old'; }).then(ok => ok && scrollTo(0, 0)); }
   else if (e.target.id === 'recform') { const [k, h] = LEAVE[$('r_type').value]; run(() => rpc('record_leave', { p: { email: $('r_email').value, note: $('r_note').value, leave_days: $('r_day').value ? [{ day: $('r_day').value, kind: k, hours: h }] : [] } }).then(calendar), '휴가를 넣었습니다.'); }
   else if (e.target.id === 'holform') run(() => { if (!$('h_day').value || !$('h_name').value.trim()) throw new Error('날짜와 이름을 적어 주십시오.'); return rpc('set_holiday', { p_day: $('h_day').value, p_name: $('h_name').value }); }, '공휴일을 더했습니다.');
   else run(async () => { await rpc('save_member', { p: { email: $('m_email').value, name: $('m_name').value, company: $('m_company').value, dept: $('m_dept').value, joined: $('m_joined').value, role: $('m_role').value, active: $('m_active').value === 'true' } }); tab = 'mem'; }, '저장했습니다.');
@@ -417,7 +423,7 @@ document.addEventListener('click', async e => {
   if ('askoff' in s) return run(() => rpc('set_ask_key', { p_key: '' }), '열쇠를 지웠습니다.');
   if ('feedkey' in s) return run(async () => { feedKey = await rpc('new_feed_key', {}); }, '새 열쇠를 만들었습니다.');
   if ('addcc' in s || s.rmcc) {
-    const old = tab === 'old', id = old ? O.doc.id : open, who = $('ccwho')?.value; if ('addcc' in s && !who) return say('참조할 사람을 골라 주십시오.');
+    const old = tab === 'old' && !open, id = old ? O.doc.id : open, who = $('ccwho')?.value; if ('addcc' in s && !who) return say('참조할 사람을 골라 주십시오.');
     return run(async () => { await ('addcc' in s ? rpc('add_cc', { p_old: old, p_id: id, p_email: who }) : rpc('remove_cc', { p_cc: +s.rmcc })); if (old) O.doc = await rpc('old_doc', { p_id: id }); }, 'addcc' in s ? `${M(who).name}님이 이제 이 문서를 볼 수 있습니다.` : '참조를 뺐습니다.');
   }
   if (s.seeall) { const m = M(s.seeall); return run(() => rpc('set_see_all', { p_email: s.seeall, p_on: !m.see_all }), `${m.name}: 새 기안 ${m.see_all ? '전체 열람을 껐습니다.' : '전체를 볼 수 있습니다.'}`); }
@@ -428,9 +434,8 @@ document.addEventListener('click', async e => {
   if (s.rmhol) return run(() => rpc('set_holiday', { p_day: s.rmhol, p_name: '' }), '공휴일에서 뺐습니다.');
   if (s.old) return run(async () => { O.doc = await rpc('old_doc', { p_id: +s.old }); }).then(() => scrollTo(0, 0));
   if ('oldback' in s) { O.doc = null; return draw(); }
-  if (s.askopen) { tab = 'box'; open = +s.askopen; draw(); return scrollTo(0, 0); }
-  if (s.oldpage) { O.page = +s.oldpage; return run(O.f ? askPage : oldLoad).then(() => scrollTo(0, 0)); }
-  if (s.tab === 'old') { O.doc = null; open = null; tab = 'old'; return run(O.f ? askPage : oldLoad); }
+  if (s.askopen) { open = +s.askopen; draw(); return scrollTo(0, 0); }
+  if (s.oldpage) { O.page = +s.oldpage; return run(askPage).then(() => scrollTo(0, 0)); }
   if ('clear' in s) { F = {}; errs = []; return draw(); }
   if ('noamend' in s) { delete F.amends; return draw(); }
   if ('saveline' in s) { const n = $('lname').value.trim(); return n ? run(() => rpc('save_line', { p_name: n, p_line: filled(lineNow()) }), `「${n}」 결재선을 저장했습니다.`) : say('결재선 이름을 적어 주십시오.'); }
