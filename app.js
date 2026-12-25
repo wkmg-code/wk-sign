@@ -2,6 +2,42 @@
 const $ = i => document.getElementById(i);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const won = n => Number(n).toLocaleString('ko-KR') + '원';
+// 적은 금액 읽기. 「3,000,000」 「300만원」 「1억 2천만원」을 읽고, 조금이라도 애매하면 null을 준다. 숫자만 뽑아 쓰면 안 된다(300만원이 300원이 된다).
+function wonOf(v) {
+  let t = String(v ?? '').normalize('NFKC').trim().replace(/^[₩\\]\s*/, '').replace(/\s*원$/, ''), sum = 0, seen = false;
+  if (/^\d{1,3}(,\d{3})+$|^\d+$/.test(t)) return +t.replace(/,/g, '') > 0 && +t.replace(/,/g, '') <= 1e12 ? +t.replace(/,/g, '') : null;
+  if (/\d\s+\d/.test(t)) return null;
+  t = t.replace(/(\d{1,3}(?:,\d{3})+)(?![\d,])/g, x => x.replace(/,/g, '')).replace(/\s+/g, '');
+  const part = (x, wide) => { // 만이나 억 앞의 수. 단위 뒤의 낱숫자는 자릿수가 맞을 때만 읽는다(3천5만처럼 두 가지로 읽히는 것은 받지 않는다)
+    const m = /^(?:(\d*\.?\d*)천)?(?:(\d*\.?\d*)백)?(?:(\d*\.?\d*)십)?(\d+(?:\.\d+)?)?$/.exec(x); if (!m || !x) return NaN;
+    const u = [m[1], m[2], m[3]], last = u[2] !== undefined ? 1 : u[1] !== undefined ? 2 : u[0] !== undefined ? 3 : wide; if (m[4] && last && !(/^\d+$/.test(m[4]) && m[4].length === last)) return NaN;
+    if (u.some(y => y === '.')) return NaN; return u.reduce((a, y, i) => a + (y === undefined ? 0 : (y === '' ? 1 : +y) * [1000, 100, 10][i]), 0) + (m[4] ? +m[4] : 0);
+  };
+  for (const [u, k] of [['억', 1e8], ['만', 1e4]]) { const i = t.indexOf(u); if (i < 0) continue; const x = t.slice(0, i); sum += (x === '' && !seen ? 1 : part(x, 0)) * k; t = t.slice(i + 1); seen = k; }
+  if (t) sum += /^\d+$/.test(t) ? seen && t.length > (seen === 1e8 ? 4 : 2) && +t < seen ? +t : NaN : /[천백십]/.test(t) ? part(t, 0) : NaN; // 「1억5」 「1만5」는 1억 5천만, 1만 5천으로도 읽히므로 받지 않는다
+  const n = Math.round(sum); return Math.abs(sum - n) < 1e-4 && n > 0 && n <= 1e12 ? n : null;
+}
+// 엑셀이나 구글 시트에서 붙인 표. 내용에는 칸 사이를 탭으로 적어 글자로 저장하고(지문에도 들어간다), 보일 때만 표로 그린다.
+const sheetRows = t => { // 클립보드 글을 줄과 칸으로 나눈다. 칸 안에서 줄을 바꾼 것은 따옴표로 싸여 온다
+  const out = [[]]; let i = 0; t = t.replace(/\r\n?/g, '\n');
+  while (i <= t.length) {
+    let c = ''; const m = t[i] === '"' && /^"((?:[^"]|"")*)"(?=[\t\n]|$)/.exec(t.slice(i));
+    if (m) { c = m[1].replace(/""/g, '"'); i += m[0].length; } else while (i < t.length && t[i] !== '\t' && t[i] !== '\n') c += t[i++];
+    out.at(-1).push(c.replace(/[\s\u00a0]+/g, ' ').trim()); if (i >= t.length) break; if (t[i++] === '\n') out.push([]);
+  }
+  return out.filter(r => r.some(Boolean));
+};
+const isNum = c => /^[-−△(₩]?\s*₩?[\d,]+(\.\d+)?\s*(원|%|개|건|명|부|일)?\)?$/.test(c);
+function gridOf(rows) {
+  const w = Math.max(...rows.map(r => r.findLastIndex(Boolean) + 1)), all = rows.map(r => Array.from({ length: w }, (_, j) => (r[j] || '').trim())), head = all.length > 1 && !all[0].some(isNum);
+  const tr = (r, t) => `<tr${t === 'td' && /^(합\s*계|총\s*계|소\s*계|총\s*액|계)/.test(r.find(Boolean) || '') ? ' class="tot"' : ''}>${r.map((c, j) => `<${t}${t === 'th' ? ' scope="col"' : ''}${(t === 'td' ? isNum(c) : all.slice(1).some(x => isNum(x[j])) && all.slice(1).every(x => !x[j] || isNum(x[j]))) ? ' class="n"' : ''}>${esc(c)}</${t}>`).join('')}</tr>`;
+  return `<div class="tw" tabindex="0" role="region" aria-label="표"><table>${head ? `<thead>${tr(all[0], 'th')}</thead>` : ''}<tbody>${all.slice(head ? 1 : 0).map(r => tr(r, 'td')).join('')}</tbody></table></div>`;
+}
+function withTables(t) {
+  const out = []; for (const l of String(t || '').split('\n')) { const g = l.includes('\t'), z = out.at(-1); if (z && z.g === g) z.l.push(l); else out.push({ g, l: [l] }); }
+  return out.map(z => z.g ? (r => r.length ? gridOf(r) : '')(z.l.map(l => l.split('\t')).filter(r => r.some(c => c.trim()))) : z.l.join('').trim() ? `<div style="white-space:pre-wrap">${esc(z.l.join('\n').replace(/^\n+|\n+$/g, ''))}</div>` : '').join('');
+}
+const tablePrev = () => String(F.body || '').includes('\t') ? `<small>결재자에게는 이렇게 보입니다</small>${withTables(F.body)}` : '';
 const kst = t => new Date(t).toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });
 // 기안 종류. 일반과 비용은 데이터베이스에서는 같은 품의(pay)이고 지급 내역이 있는지로 나뉜다. 인감날인은 일반으로 올린다.
 const PICK = { gen: '일반', pay: '비용', exp: '지출', leave: '휴가' }, KIND = { gen: '일반 품의', pay: '비용 품의', exp: '지출 결의', leave: '휴가 품의' };
@@ -32,7 +68,7 @@ const findForm = year => `<form class="act" id="oldfind" role="search"><input id
 const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '지금'}` : '', f.people.length ? '기안자 ' + f.people.join(', ') : '', f.company ? '회사 ' + f.company : '', f.kinds.length ? '종류 ' + f.kinds.join(', ') : '', f.min || f.max ? `금액 ${f.min ? won(f.min) + ' 이상' : ''}${f.min && f.max ? ' ' : ''}${f.max ? won(f.max) + ' 이하' : ''}` : '', f.status ? '상태 ' + f.status : '', ...f.words.map(g => '낱말 ' + g.join(' 또는 '))].filter(Boolean).join(' / ') || '';
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 // 게시할 때마다 버전과 날짜를 올린다. 푸터에 보인다.
-const VER = ['0.34', '2026-12-25'];
+const VER = ['0.35', '2026-12-25'];
 $('foot').textContent = `WK마케팅그룹  |  WK Sign 버전 ${VER[0]} (${VER[1]})`;
 const C = window.WK_CONFIG || {};
 // 새 버전이 게시되면 스스로 새 화면으로 바꾼다. 기안을 쓰는 중이면 바꾸지 않고 알리기만 한다. index.html의 ?v= 숫자가 기준이다.
@@ -44,7 +80,22 @@ async function fresh() {
     location.replace(location.pathname + '?r=' + v + location.hash);
   } catch { /* 인터넷이 끊긴 때는 다음에 다시 본다 */ }
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) fresh(); }); setInterval(fresh, 300000); setTimeout(fresh, 3000);
+// 1분마다, 그리고 화면으로 돌아올 때 새 이력이 있는지만 본다(번호 하나). 있을 때만 문서를 다시 읽는다.
+let pulse = null, asking = false;
+async function refresh() {
+  if (!D || busy || asking || document.hidden) return; asking = true;
+  try {
+    const { data, error } = await db.from('history').select('id').order('id', { ascending: false }).limit(1), n = data?.[0]?.id; if (error || !n || busy) return;
+    if (pulse === null) pulse = Math.max(0, ...D.docs.flatMap(d => d.history.map(h => +h.id || 0))); if (n === pulse) return;
+    const look = () => JSON.stringify(open ? D.docs.find(d => d.id === open) : D.docs.map(d => [d.id, d.status, d.step, d.history.length])), was = look(), my = open && mine(D.docs.find(d => d.id === open));
+    await load(); pulse = n; if (busy || document.querySelector('dialog.sure')) return;
+    const at = document.activeElement, typing = at?.matches('input,textarea,select'), q = $('oq'); if (look() === was || !open && (tab !== 'box' || typing || q && q.value !== O.q)) return tabs();
+    const y = scrollY, m = at?.id === 'memo' && [at.selectionStart, at.selectionEnd]; if (open && typing && !m) return; armed = ''; draw(); scrollTo(0, y);
+    if (m && $('memo')) { $('memo').focus({ preventScroll: true }); $('memo').setSelectionRange(...m); } if (open && my && !mine(D.docs.find(d => d.id === open) || { status: '' })) say('방금 이 문서의 상태가 바뀌어 새로 읽었습니다.');
+  } catch { /* 다음에 다시 본다 */ } finally { asking = false; }
+}
+setInterval(refresh, 60000); addEventListener('online', refresh);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { fresh(); refresh(); } }); setInterval(fresh, 300000); setTimeout(fresh, 3000);
 // 휴가가 승인되거나 회수되면 회사 캘린더를 바로 맞춘다. 실패해도 매일 보관 작업이 다시 맞춘다.
 const calendar = () => { if (C.files) fetch(C.files + '?leave=1', { mode: 'no-cors' }).catch(() => {}); };
 const onDrive = async f => (await db.from('drive_files').select('drive_id,moved_at').eq('attachment_id', f.id).maybeSingle()).data;
@@ -84,7 +135,7 @@ const staff = () => ['support', 'admin'].includes(me().role);
 const fixedBy = d => D.docs.find(x => x.amends === d.id && ['진행', '완료'].includes(x.status));
 const waited = d => Math.floor((Date.now() - new Date(d.history.filter(h => h.action !== '의견').at(-1)?.at || d.created_at)) / 864e5);
 // 쓰던 기안은 이 기기에만 임시로 둔다. 첨부는 담지 않는다.
-const keep = () => { try { localStorage.setItem('wk-draft:' + D.me, JSON.stringify({ kind, F: { ...F, files: undefined } })); } catch {} };
+const keep = () => { try { localStorage.setItem('wk-draft:' + D.me, JSON.stringify({ kind, F: { ...F, files: undefined, lost: F.files?.length ? F.files.map(f => f.name) : F.lost } })); } catch {} };
 const unkeep = () => { try { const v = JSON.parse(localStorage.getItem('wk-draft:' + D.me) || 'null'); if (v?.F) { kind = v.kind; F = v.F; } } catch {} };
 const ROLES = ['결재', '합의', '참조'];
 
@@ -96,7 +147,10 @@ const turn = d => d.status === '진행' ? d.approvers.find(a => a.seq === d.step
 const mine = d => turn(d)?.email === D.me;
 const days = d => d.leave_days.reduce((s, l) => s + Number(l.hours) / 8, 0);
 const total = d => d.payments.reduce((s, p) => s + p.amount, 0);
-const say = m => { $('toast').textContent = m; clearTimeout(say.t); say.t = setTimeout(() => $('toast').textContent = '', 5000); };
+// 영어로 오는 오류를 우리말로 바꾼다
+const net = m => /failed to fetch|load failed|networkerror|network ?(request|connection)|connection was lost|err_internet|offline/i.test(m);
+const why = e => { const m = String(e?.message || e || ''); return net(m) ? '인터넷 연결을 확인해 주십시오.' + (tab === 'new' || W[open] ? ' 적은 내용은 남아 있습니다.' : '') : /jwt|refresh token/i.test(m) ? '로그인이 풀렸습니다. 화면을 새로 고쳐 주십시오.' : /[가-힣]/.test(m) ? m : `처리하지 못했습니다. 잠시 뒤 다시 눌러 주십시오.${m ? ` (${m})` : ''}`; };
+const say = m => { $('toast').textContent = why(m); clearTimeout(say.t); say.t = setTimeout(() => $('toast').textContent = '', 5000); };
 
 async function rpc(name, args) {
   const { data, error } = await db.rpc(name, args);
@@ -126,11 +180,12 @@ const nd = t => esc(t).replace(/\d{4}-\d{2}-\d{2}/g, '<span class="nb">$&</span>
 // 적던 의견은 문서마다 이 창이 닫힐 때까지 둔다
 try { W = JSON.parse(sessionStorage.getItem('wk-memo') || '{}'); } catch {}
 const memoKeep = (id, v) => { if (v) W[id] = v; else delete W[id]; try { sessionStorage.setItem('wk-memo', JSON.stringify(W)); } catch {} };
+const grow = () => { const m = $('memo'); if (!m) return; const p = m.parentElement; if (!m.value) p.classList.remove('long'); m.style.height = 'auto'; if (m.scrollHeight > 60 && !p.classList.contains('long')) p.classList.add('long'); m.style.height = m.scrollHeight + 2 + 'px'; };
 const did = d => d.drafter !== D.me && d.approvers.some(a => a.email === D.me && a.decision);
 // 결재 띠: 문서 어디를 보고 있어도 화면 아래에 있다. 승인은 두 번 눌러야 확정된다.
 function decideBar(d) {
   const agree = turn(d)?.role === '합의', y = agree ? '동의' : '승인', on = armed === 'ok';
-  return `<div class="decide" id="decide">${on ? `<p role="status">「${y} 확정」을 누르면 되돌릴 수 없습니다.</p>` : ''}<div><input id="memo" aria-label="의견" placeholder="의견 (${agree ? '반대' : '반려'} 때 필수)" value="${esc(W[d.id] || '')}">${on ? '<button data-okno>취소</button>' : `<button data-no>${agree ? '반대' : '반려'}</button>`}<button class="go" data-ok>${on ? y + ' 확정' : y}</button></div></div>`;
+  return `<div class="decide" id="decide">${on ? `<p role="status">「${y} 확정」을 누르면 되돌릴 수 없습니다.</p>` : ''}<div><textarea id="memo" rows="1" aria-label="의견" placeholder="의견 (${agree ? '반대' : '반려'} 때 필수)">${esc(W[d.id] || '')}</textarea>${on ? '<button data-okno>취소</button>' : `<button data-no>${agree ? '반대' : '반려'}</button>`}<button class="go" data-ok>${on ? y + ' 확정' : y}</button></div></div>`;
 }
 const row = d => `<button class="doc" data-open="${d.id}"><strong>${d.secret ? '[비공개] ' : ''}${esc(d.title)}</strong><span class="r">${d.payments.length ? won(total(d)) : d.leave_days.length ? days(d) + '일' : ''}</span><small>${KIND[kindOf(d)]}, ${esc(CO(d.company))}, ${esc(M(d.drafter).name)}, ${nd(kst(d.created_at))}</small><span class="st r ${d.status === '완료' ? '' : 'on'}">${esc(state(d))}</span></button>`;
 const list = (t, a, e) => `<section class="sec"><h3>${t} ${a.length}건</h3>${a.slice(0, 100).map(row).join('') || `<p class="none">${e}</p>`}${a.length > 100 ? '<p class="none">최근 100건만 보입니다. 검색으로 좁혀 주십시오.</p>' : ''}</section>`;
@@ -139,6 +194,7 @@ function leaveUse(email, y = today().slice(0, 4)) {
   const used = D.cal.filter(l => l.email === email && l.kind === '연차' && l.day.startsWith(y)).reduce((s, l) => s + Number(l.hours) / 8, 0);
   return { y, total: g.length ? g.reduce((s, x) => s + Number(x.days), 0) : null, used };
 }
+const size = n => n < 1048576 ? Math.max(1, Math.round(n / 1024)) + 'KB' : (n / 1048576).toFixed(1) + 'MB';
 const items = () => F.items || (F.items = [{}]);
 const ldays = () => F.ldays || (F.ldays = [{ type: '연차' }]);
 const co = () => F.company || me().company;
@@ -358,13 +414,13 @@ const V = {
     const pay = paying(), card = method() === '법인카드', fin = D.final[co()], src = F.amends && D.docs.find(d => d.id === F.amends), pj = D.projects.filter(x => x.active && x.company === co());
     const payees = [...new Set(D.docs.flatMap(d => d.payments.map(y => y.payee)))];
     return `<div class="top"><h2>${src ? '정정 기안' : '새로 기안하기'}</h2></div>${src ? `<p class="note">${esc(src.doc_no)} 「${esc(src.title)}」을 정정합니다. 원문은 그대로 남고, 이 문서의 결재가 끝나면 원문에 정정되었다고 표시됩니다. 원문에서 아직 이체하지 않은 건은 이 문서가 올라가는 때부터 이체가 보류됩니다. <button type="button" data-noamend>정정 그만두기</button></p>` : ''}<div class="kinds">${Object.entries(PICK).map(([a, b]) => `<button data-kind="${a}" aria-pressed="${a === kind}" ${src && a !== kind ? 'disabled' : ''}>${b}</button>`).join('')}</div>
-    ${errs.length ? `<div class="err" role="alert"><p>올리기 전에 채워야 합니다.</p><ul>${errs.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div><br>` : ''}
+    <div class="err" id="errs" role="alert" ${errs.length ? '' : 'hidden'}>${errBox()}</div>
     ${kind === 'leave' ? leaveTop() : ''}<form class="form" id="form" novalidate>${s('company', '회사', D.companies.map(c => [c.code, c.name]), co())}${kind === 'leave' ? '' : i('title', '제목')}
     ${kind === 'leave' ? `<div class="full"><b>휴가 날짜</b>${ldays().map((x, j) => `<div class="it"><label for="ld_${j}_day">날짜<input id="ld_${j}_day" type="date" value="${esc(x.day ?? '')}"></label><label for="ld_${j}_type">종류<select id="ld_${j}_type">${Object.keys(LEAVE).map(k => `<option ${x.type === k ? 'selected' : ''}>${k}</option>`).join('')}</select></label>${j ? `<button type="button" data-rmday="${j}">이 날짜 빼기</button>` : ''}</div>`).join('')}<button type="button" data-addday>날짜 추가</button><p class="after" id="after" role="status">${esc(leaveAfter())}</p></div>` : ''}
     ${kind === 'leave' ? '' : s('project', `귀속 프로젝트·브랜드${pay ? '' : ' (선택)'}`, [['', '선택하세요'], ['none', '공통 (귀속 없음)'], ...pj.map(x => [String(x.id), x.kind + ' · ' + x.name])], F.project || '') + (!F.pnew ? '<div class="full"><button type="button" class="lk" data-pnew="1">목록에 없으면 새로 더하기</button></div>' : `<div class="full grp"><small>더한 이름은 ${esc(CO(co()))}의 모든 직원이 고를 수 있습니다.</small><div class="act"><select id="pkind" aria-label="귀속 종류"><option ${F.pkind === '브랜드' ? '' : 'selected'}>프로젝트</option><option ${F.pkind === '브랜드' ? 'selected' : ''}>브랜드</option></select><input id="pname" aria-label="새 프로젝트나 브랜드 이름" placeholder="새 프로젝트나 브랜드 이름" maxlength="60" value="${v('pname')}"><button type="button" data-addproject>목록에 더하기</button><button type="button" data-pnew="">닫기</button></div></div>`)}
-    ${pay ? s('account', '계정과목', ['선택하세요', ...ACC], F.account) + s('how', '결제 방법', [kind === 'exp' ? '개인 선지출' : '계좌이체', '법인카드'], method()) + `<div class="full"><b>지급 내역</b>${items().map((x, j) => `<div class="it">${[['payee', '받는 곳'], ['amount', '금액(원)'], ...(card ? [] : [['bank', '입금 계좌(은행, 번호, 예금주)'], ['due', '송금 기한']])].map(([n, l]) => `<label for="it_${j}_${n}">${l}<input id="it_${j}_${n}" type="${n === 'due' ? 'date' : 'text'}" ${n === 'amount' ? 'inputmode="numeric"' : n === 'payee' ? 'list="payees"' : ''} autocomplete="off" value="${esc(x[n] ?? '')}"></label>`).join('')}${j ? `<button type="button" data-rmitem="${j}">이 줄 빼기</button>` : ''}</div>`).join('')}${salary() ? '<small>급여는 받는 곳에 「급여」라고 쓰고 회사 총액 한 줄만 적습니다. 개인별 명세는 첨부로 넣으십시오.</small>' : '<button type="button" data-additem>받는 곳 추가</button>'}<datalist id="payees">${payees.map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>` : ''}
-    ${kind === 'pay' || kind === 'gen' ? i('goal', '목적') : ''}<label class="full" for="body">${kind === 'leave' ? '사유' : '내용'}<textarea id="body" rows="4">${v('body')}</textarea></label>${src ? i('note', '정정 사유') : kind === 'pay' || kind === 'gen' ? i('note', '특이사항 (선택)') : ''}
-    <label class="full" for="files">${pay ? '증빙 (세금계산서, 영수증, 통장사본)' : '첨부 (선택)'}, 파일당 20MB까지<input id="files" type="file" multiple></label>${F.files?.length ? `<small class="full">첨부: ${F.files.map(f => esc(f.name)).join(', ')}</small>` : ''}
+    ${pay ? s('account', '계정과목', ['선택하세요', ...ACC], F.account) + s('how', '결제 방법', [kind === 'exp' ? '개인 선지출' : '계좌이체', '법인카드'], method()) + `<div class="full"><b>지급 내역</b>${items().map((x, j) => `<div class="it">${[['payee', '받는 곳'], ['amount', '금액(원)'], ...(card ? [] : [['bank', '입금 계좌(은행, 번호, 예금주)'], ['due', '송금 기한']])].map(([n, l]) => `<label for="it_${j}_${n}">${l}<input id="it_${j}_${n}" type="${n === 'due' ? 'date' : 'text'}" ${n === 'amount' ? 'inputmode="numeric"' : n === 'payee' ? 'list="payees"' : ''} autocomplete="off" value="${esc(x[n] ?? '')}" ${n === 'amount' ? `placeholder="예: 3,000,000 또는 300만원" aria-describedby="hint_${j}"` : ''}>${n === 'amount' ? `<small id="hint_${j}" role="status">${hint(x.amount)}</small>` : ''}</label>`).join('')}${j ? `<button type="button" data-rmitem="${j}">이 줄 빼기</button>` : ''}</div>`).join('')}${salary() ? '<small>급여는 받는 곳에 「급여」라고 쓰고 회사 총액 한 줄만 적습니다. 개인별 명세는 첨부로 넣으십시오.</small>' : '<button type="button" data-additem>받는 곳 추가</button>'}<p class="tot" id="tot" role="status">${totSay()}</p><datalist id="payees">${payees.map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>` : ''}
+    ${kind === 'pay' || kind === 'gen' ? i('goal', '목적') : ''}<label class="full" for="body">${kind === 'leave' ? '사유' : '내용'}<textarea id="body" rows="4" ${kind === 'leave' ? '' : 'aria-describedby="tabhelp"'}>${v('body')}</textarea>${kind === 'leave' ? '' : '<small id="tabhelp">표가 필요하면 엑셀이나 구글 시트에서 복사해 위 칸에 붙여 넣으십시오.</small>'}</label>${kind === 'leave' ? '' : `<div class="full" id="tabprev">${tablePrev()}</div>`}${src ? i('note', '정정 사유') : kind === 'pay' || kind === 'gen' ? i('note', '특이사항 (선택)') : ''}
+    <label class="full" for="files">${pay ? '증빙 (세금계산서, 영수증, 통장사본)' : '첨부 (선택)'}, 파일당 20MB까지<input id="files" type="file" multiple></label>${F.lost?.length ? `<p class="note full" style="margin:0">화면을 다시 열어 앞서 고른 첨부가 빠졌습니다. 다시 골라 주십시오: ${F.lost.map(esc).join(', ')}</p>` : ''}${F.files?.length ? `<div class="full up"><b>첨부 ${F.files.length}개</b>${F.files.map((f, j) => `<div><span>${esc(f.name)} <small>${f.size > 20971520 ? '<span class="err">20MB를 넘어 올릴 수 없습니다</span>' : size(f.size)}</small></span><button type="button" data-rmfile="${j}" aria-label="${esc(f.name)} 빼기">빼기</button></div>`).join('')}</div>` : ''}
     <label class="full ck" for="secret"><input id="secret" type="checkbox" ${F.secret || salary() ? 'checked' : ''} ${salary() ? 'disabled' : ''}>${salary() ? ' 급여는 항상' : ''} 비공개 (기안자, 결재선, 참조자만 봅니다${pay ? '. 지급 건은 경영지원도 봅니다' : ''})</label>
     ${lineForm(pay && !card ? `계좌이체 건은 ${esc(M(fin).name)}님이 마지막 결재자여야 합니다.` : '')}<button class="go full">결재 올리기</button><small class="full">쓰던 내용은 이 기기에 임시로 남습니다(첨부 제외). 올린 뒤에는 고칠 수 없으니 금액과 받는 곳을 한 번 더 확인하십시오. <button type="button" data-clear>쓰던 내용 비우기</button></small></form>${kind === 'leave' ? leaveBottom() : ''}`;
   },
@@ -426,6 +482,7 @@ const V = {
   doc() {
     const d = D.docs.find(x => x.id === open), agree = turn(d)?.role === '합의', fx = fixedBy(d), src = d.amends && D.docs.find(x => x.id === d.amends), r = [];
     if (d.entered_by) r.push(['대신 넣은 사람', M(d.entered_by).name]);
+    const no = d.history.findLast(h => h.action === '반려');
     const gone = d.kind === 'leave' && d.status === '완료' && d.leave_days.some(l => l.day <= today().slice(0, 10)); // 시작했거나 지난 휴가는 경영지원과 관리자만 사유를 적고 회수한다
     const canRecall = (d.drafter === D.me && (d.status === '진행' || (d.kind === 'leave' && d.status === '완료' && !gone))) || (d.kind === 'leave' && staff() && ['진행', '완료'].includes(d.status));
     if (d.project) r.push(['귀속', d.project]);
@@ -435,12 +492,12 @@ const V = {
     for (const [l, k] of [['목적', 'goal'], ['내용', 'body'], ['특이사항', 'note']]) if (d[k] && !(k === 'body' && d.view)) r.push([l, d[k]]);
     if (d.seal) r.push(['지문', d.seal.slice(0, 16)]);
     if (d.secret) r.push(['공개 범위', d.payments.length ? '비공개 (기안자, 결재선, 참조자, 경영지원)' : '비공개 (기안자, 결재선, 참조자)']);
-    return `<button data-back>목록으로</button>${docHead([KIND[kindOf(d)] + (d.amends ? ' 정정' : ''), CO(d.company)], d.title, [d.doc_no, kst(d.created_at), [M(d.drafter).name, M(d.drafter).dept].filter(Boolean).join(' '), d.status], total(d))}${d.amends ? `<p class="note">이 문서는 ${src ? `<button data-open="${src.id}">${esc(src.doc_no)}</button>` : '앞선 문서'}를 정정하는 문서입니다.</p>` : ''}${fx ? `<p class="note">이 문서는 <button data-open="${fx.id}">${esc(fx.doc_no)}</button>로 정정${fx.status === '완료' ? '되었습니다. 이 문서에서 아직 이체하지 않은 건은 이체하지 않습니다.' : ' 결재가 진행 중입니다. 끝날 때까지 남은 이체를 보류합니다.'}</p>` : ''}<article class="paper">${stamps([{ act: '기안', name: M(d.drafter).name, at: kstm(d.created_at), cls: 'did' }, ...d.approvers.map(a => { const now = d.status === '진행' && a.seq === d.step; return { act: a.decision || (now ? a.role + ' 차례' : a.role + ' 예정'), name: M(a.email).name, at: a.decided_at ? kstm(a.decided_at) : '', cls: now || ['반려', '반대'].includes(a.decision) ? 'now' : a.decision ? 'did' : '' }; })])}
-    <div class="body"><div class="fm">${r.map(([a, b]) => `<dl class="fr"><div><dt>${a}</dt><dd style="white-space:pre-wrap">${esc(b)}</dd></div></dl>`).join('')}</div>${d.view ? `<div style="margin-top:26px">${Paper.draw(d.view)}</div>` : ''}</div>
+    return `<button data-back>목록으로</button>${docHead([KIND[kindOf(d)] + (d.amends ? ' 정정' : ''), CO(d.company)], d.title, [d.doc_no, kst(d.created_at), [M(d.drafter).name, M(d.drafter).dept].filter(Boolean).join(' '), d.status], total(d))}${d.amends ? `<p class="note">이 문서는 ${src ? `<button data-open="${src.id}">${esc(src.doc_no)}</button>` : '앞선 문서'}를 정정하는 문서입니다.</p>` : ''}${fx ? `<p class="note">이 문서는 <button data-open="${fx.id}">${esc(fx.doc_no)}</button>로 정정${fx.status === '완료' ? '되었습니다. 이 문서에서 아직 이체하지 않은 건은 이체하지 않습니다.' : ' 결재가 진행 중입니다. 끝날 때까지 남은 이체를 보류합니다.'}</p>` : ''}${d.status === '반려' && no ? `<div class="note" id="why"><b>${esc(M(no.actor).name)}님이 반려했습니다</b> <small>${esc(kstm(no.at))}</small><p style="white-space:pre-wrap">${esc(no.note || '적은 사유가 없습니다.')}</p></div>` : ''}<article class="paper">${stamps([{ act: '기안', name: M(d.drafter).name, at: kstm(d.created_at), cls: 'did' }, ...d.approvers.map(a => { const now = d.status === '진행' && a.seq === d.step; return { act: a.decision || (now ? a.role + ' 차례' : a.role + ' 예정'), name: M(a.email).name, at: a.decided_at ? kstm(a.decided_at) : '', cls: now || ['반려', '반대'].includes(a.decision) ? 'now' : a.decision ? 'did' : '' }; })])}
+    <div class="body"><div class="fm">${r.map(([a, b]) => String(b).includes('\t') ? `<dl class="fr"><div style="grid-template-columns:minmax(0,1fr);gap:4px"><dt>${a}</dt><dd>${withTables(b)}</dd></div></dl>` : `<dl class="fr"><div><dt>${a}</dt><dd style="white-space:pre-wrap">${esc(b)}</dd></div></dl>`).join('')}</div>${d.view ? `<div style="margin-top:26px">${Paper.draw(d.view)}</div>` : ''}</div>
     ${d.payments.length ? `<section class="sec pays"><h3>지급 내역 ${d.payments.length}건</h3>${d.payments.map(p => `<div class="pay"><span><strong>${esc(p.payee)}</strong><small>${isCard(d) ? '법인카드 결제' : esc(p.bank) + ', ' + nd(p.due) + '까지'}</small></span><b>${won(p.amount)}</b>${isCard(d) ? '' : p.paid_at ? '<span class="st">이체 완료</span>' : fx ? '<span class="st on">정정 문서 확인</span>' : me().role === 'support' && d.status === '완료' ? `<button class="go" data-paid="${p.id}">${armed === String(p.id) ? '한 번 더 누르면 확정 (되돌릴 수 없음)' : '이체 완료'}</button>` : d.status === '완료' ? '<span class="st on">이체 전</span>' : ''}</div>`).join('')}</section>` : ''}</article>
-    ${d.files.length ? `<section class="sec"><h3>첨부 ${d.files.length}개</h3>${d.files.map(f => fileRow(f.name, f.size ? (f.size < 1048576 ? Math.max(1, Math.round(f.size / 1024)) + 'KB' : (f.size / 1048576).toFixed(1) + 'MB') : '', `data-file="${esc(f.path)}"`)).join('')}</section>` : ''}
-    ${mine(d) ? '' : `<div class="act"><input id="memo" aria-label="의견" placeholder="의견" value="${esc(W[d.id] || '')}"><button data-comment>의견 남기기</button></div>`}
-    <div class="act">${canRecall ? `<button data-recall>${d.kind === 'leave' ? '휴가 회수' : '기안 회수'}${d.drafter === D.me && !gone ? '' : ' (위 칸에 사유)'}</button>` : ''}${d.drafter === D.me && d.kind !== 'leave' ? '<button data-copy>복사해서 새로 기안</button>' : ''}${d.drafter === D.me && d.kind !== 'leave' && d.status === '완료' && !fx ? '<button data-amend>정정 기안</button>' : ''}${d.seal ? '<button data-check>올린 때와 같은지 확인</button>' : ''}</div>
+    ${d.files.length ? `<section class="sec"><h3>첨부 ${d.files.length}개</h3>${d.files.map(f => fileRow(f.name, f.size ? size(f.size) : '', `data-file="${esc(f.path)}"`)).join('')}</section>` : ''}
+    ${mine(d) ? '' : `<div class="act"><textarea id="memo" rows="1" aria-label="의견" placeholder="의견">${esc(W[d.id] || '')}</textarea><button data-comment>의견 남기기</button></div>`}
+    <div class="act">${canRecall ? `<button data-recall ${armed === 'recall' ? 'class="go"' : ''}>${armed === 'recall' ? '한 번 더 누르면 회수 (되돌릴 수 없음)' : d.kind === 'leave' ? '휴가 회수' : '기안 회수'}${armed === 'recall' || d.drafter === D.me && !gone ? '' : ' (위 칸에 사유)'}</button>` : ''}${d.drafter === D.me && d.kind !== 'leave' ? '<button data-copy>복사해서 새로 기안</button>' : ''}${d.drafter === D.me && d.kind !== 'leave' && d.status === '완료' && !fx ? '<button data-amend>정정 기안</button>' : ''}${d.seal ? '<button data-check>올린 때와 같은지 확인</button>' : ''}</div>
     ${ccForm(false, d, [d.drafter, ...d.approvers.map(a => a.email), ...d.ccs], d.drafter === D.me)}
     <section class="sec"><h3>이력과 의견</h3>${d.history.map(h => logRow(kstm(h.at), M(h.actor).name, h.action, h.note)).join('')}</section>${mine(d) ? decideBar(d) : ''}`;
   }
@@ -463,48 +520,79 @@ addEventListener('popstate', async e => {
   try { if (need) await run(async () => { if (p.tab === 'bank') await bankLoad(); else if (p.old) O.doc = await rpc('old_doc', { p_id: p.old }); else await easyLoad(); go(); }); else { go(); draw(); } } finally { moving = false; }
   scrollTo(0, y);
 });
-function draw() {
+function tabs() {
   if (open && !D.docs.some(d => d.id === open)) open = null;
   const n = D.docs.filter(mine).length, t = [['box', '결재함'], ['new', '기안하기'], ...(staff() ? [['lv', '관리자']] : more().length ? [[more()[0][0], '관리']] : [])], at = tab === 'new' ? 'new' : inAdm() && !open ? 'lv' : inMore() && !open ? more()[0][0] : 'box';
-  if (tab === 'new') keep(); mark();
   $('who').innerHTML = esc(me().name) + ' <button data-out>로그아웃</button>';
   $('tabs').innerHTML = t.map(([k, l]) => `<button data-tab="${k}" ${k === at ? 'aria-current="page"' : ''}>${l}${k === 'box' && n || k === 'lv' && todoAdm() ? ` <b>${k === 'box' ? n : todoAdm()}</b>` : ''}</button>`).join('');
-  $('app').innerHTML = open ? V.doc() : V[tab](); pics();
+}
+function draw() {
+  tabs(); if (tab === 'new') keep(); mark();
+  $('app').innerHTML = open ? V.doc() : V[tab](); if (tab === 'new' && !open) marks(); grow(); pics();
+}
+const hint = v => !String(v ?? '').trim() ? '' : wonOf(v) ? won(wonOf(v)) : '<span class="err">금액을 읽지 못했습니다. 3,000,000이나 300만원처럼 적어 주십시오.</span>';
+const totSay = () => { const a = items().map(x => wonOf(x.amount)), bad = items().filter((x, j) => !a[j]).length; return a.length < 2 ? '' : `<span>합계 ${a.length}건${bad ? ` <small>금액이 비었거나 읽지 못한 ${bad}건은 뺐습니다</small>` : ''}</span><b>${won(a.reduce((s, x) => s + (x || 0), 0))}</b>`; };
+const sums = t => { const m = /^it_(\d+)_amount$/.exec(t.id); if (!m) return; $('hint_' + m[1]).innerHTML = hint(t.value); $('tot').innerHTML = totSay(); };
+// 빠진 칸: errs의 s가 그 칸을 가리킨다. 칸을 채우면 표시와 목록에서 함께 빠진다.
+const errBox = () => errs.length ? `<p>올리기 전에 채워야 합니다.</p><ul>${errs.map((e, j) => `<li><button type="button" class="lk" data-goto="${j}">${esc(e.m)}</button></li>`).join('')}</ul>` : '';
+const marks = () => errs.forEach(e => e.s && document.querySelector(e.s)?.setAttribute('aria-invalid', 'true'));
+const jump = e => { const t = e?.s && document.querySelector(e.s); if (!t) return scrollTo(0, 0); t.scrollIntoView({ block: 'center' }); t.focus({ preventScroll: true }); };
+function mended(t) {
+  if (!errs.length) return; const am = /^it_\d+_amount$/.test(t.id);
+  if (am ? !wonOf(t.value) : t.type !== 'file' && !String(t.value).trim() || t.value === '선택하세요') return;
+  const left = errs.filter(e => !(e.s && t.matches(e.s))); if (left.length === errs.length) return;
+  errs = left; t.removeAttribute('aria-invalid'); if ($('errs')) { $('errs').innerHTML = errBox(); $('errs').hidden = !errs.length; }
+}
+// 올리기 전에 금액, 받는 곳, 결재선을 한 번 더 보여 준다
+function sure(p, files) {
+  const box = document.createElement('dialog'), line = (a, b) => `<div><dt>${a}</dt><dd>${b}</dd></div>`, steps = p.line.filter(x => x.role !== '참조'), cc = p.line.filter(x => x.role === '참조'), at = Date.now();
+  box.className = 'sure'; box.setAttribute('aria-labelledby', 'sureh');
+  box.innerHTML = `<h2 id="sureh">이대로 올릴까요?</h2><p class="sub">올린 뒤에는 고칠 수 없습니다.</p>${p.payments.length ? `<p class="amt"><small>${p.payments.length > 1 ? `합계 ${p.payments.length}건` : '금액'}</small>${won(p.payments.reduce((s, x) => s + x.amount, 0))}</p>` : ''}<dl>
+    ${line('제목', esc(p.title))}${line('회사', esc(CO(p.company)))}${p.payments.length ? line('받는 곳', p.payments.map(x => `<span class="pp"><span>${esc(x.payee)}${x.bank && p.pay_method !== '법인카드' ? `<small>${esc(x.bank)}${x.due ? ', ' + nd(x.due) + '까지' : ''}</small>` : ''}</span>${p.payments.length > 1 ? `<b>${won(x.amount)}</b>` : ''}</span>`).join('')) : ''}
+    ${line('결재선', steps.map(x => esc(M(x.email).name) + (x.role === '합의' ? '(합의)' : '')).join(' → ') || '없음')}${cc.length ? line('참조', cc.map(x => esc(M(x.email).name)).join(', ')) : ''}${line('첨부', files.length ? files.length + '개' : '없음')}${p.secret ? line('공개 범위', '비공개') : ''}</dl><div class="act"><button data-x>고치기</button><button class="go" data-y>결재 올리기</button></div>`;
+  $('toast').textContent = ''; document.body.append(box); box.showModal(); box.querySelector('[data-y]').focus();
+  return new Promise(res => {
+    const back = () => box.close(); addEventListener('popstate', back);
+    box.addEventListener('close', () => { removeEventListener('popstate', back); const ok = box.returnValue === 'y'; box.remove(); res(ok); });
+    box.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; e.stopPropagation(); if ('x' in b.dataset) box.close(); else if (Date.now() - at > 500) box.close('y'); }); // 잇달아 두 번 눌린 것은 확정으로 보지 않는다
+  });
 }
 async function submit() {
-  const pay = paying(), card = method() === '법인카드', slots = lineNow(), line = filled(slots), steps = line.filter(x => x.role !== '참조'), end = steps.at(-1), e = [], files = F.files || [], fin = D.final[co()];
+  if (busy || document.querySelector('dialog.sure')) return;
+  const pay = paying(), card = method() === '법인카드', slots = lineNow(), line = filled(slots), steps = line.filter(x => x.role !== '참조'), end = steps.at(-1), err = [], e = { push: (m, s) => err.push({ m, s }) }, files = F.files || [], fin = D.final[co()];
   const p = { kind: kind === 'gen' ? 'pay' : kind, company: co(), title: (F.title || '').trim(), goal: F.goal, body: F.body, note: F.note, secret: !!F.secret || salary(), line, payments: [], leave_days: [] };
   if (kind === 'leave') {
     p.leave_days = ldays().filter(x => x.day).map(x => ({ day: x.day, kind: LEAVE[x.type][0], hours: LEAVE[x.type][1] }));
-    if (p.leave_days.length !== ldays().length) e.push('휴가 날짜');
+    ldays().forEach((x, j) => { if (!x.day) e.push(ldays().length > 1 ? `휴가 날짜 ${j + 1}번째` : '휴가 날짜', `#ld_${j}_day`); });
     if (new Set(p.leave_days.map(x => x.day)).size !== p.leave_days.length) e.push('같은 날짜가 두 번 들어 있습니다');
     if (p.leave_days.some(x => [0, 6].includes(new Date(x.day + 'T00:00').getDay()) || D.holidays[x.day])) e.push('주말과 공휴일은 휴가로 넣을 수 없습니다');
     p.title = `휴가 신청 (${me().name}) ${ldays().map(x => (x.day || '') + ' ' + x.type).join(', ')}`;
-  } else if (!p.title) e.push('제목');
-  if (kind !== 'leave') { if (F.project === 'none') p.no_project = true; else if (F.project) p.project_id = +F.project; if (pay && !F.project) e.push('귀속 프로젝트·브랜드 (해당이 없으면 공통)'); }
-  if (F.amends) { p.amends = F.amends; if (!p.note?.trim()) e.push('정정 사유'); }
-  if ((kind === 'pay' || kind === 'gen') && !p.body?.trim()) e.push('내용');
-  if (pay && !files.length) e.push('첨부 1개 이상');
-  if (files.some(f => f.size > 20971520)) e.push('20MB가 넘는 파일이 있습니다');
+  } else if (!p.title) e.push('제목', '#title');
+  if (kind !== 'leave') { if (F.project === 'none') p.no_project = true; else if (F.project) p.project_id = +F.project; if (pay && !F.project) e.push('귀속 프로젝트·브랜드 (해당이 없으면 공통)', '#project'); }
+  if (F.amends) { p.amends = F.amends; if (!p.note?.trim()) e.push('정정 사유', '#note'); }
+  if ((kind === 'pay' || kind === 'gen') && !p.body?.trim()) e.push('내용', '#body');
+  if (pay && !files.length) e.push('첨부 1개 이상', '#files');
+  if (files.some(f => f.size > 20971520)) e.push('20MB가 넘는 파일을 빼기', '#files');
   if (pay) {
     p.pay_method = method(); p.account = F.account === '선택하세요' ? '' : F.account || '';
     if (salary() && items().length > 1) e.push('급여는 총액 한 줄만 적고, 개인별 명세는 첨부로');
-    if (!p.account) e.push('계정과목'); if (p.account === '기타' && !p.body?.trim()) e.push('계정과목이 기타이면 내용에 사유');
-    p.payments = items().map(x => ({ ...x, amount: Number(String(x.amount || '').replace(/[^0-9]/g, '')) }));
-    p.payments.forEach((x, j) => { const m = [!x.payee?.trim() && '받는 곳', !x.amount && '금액', !card && !x.bank?.trim() && '입금 계좌', !card && !x.due && '송금 기한'].filter(Boolean); if (m.length) e.push(`지급 내역 ${j + 1}번째 줄: ${m.join(', ')}`); });
-    if (!card && D.me !== fin && (end?.email !== fin || end.role !== '결재')) e.push(`마지막 결재자는 ${M(fin).name}`);
+    if (!p.account) e.push('계정과목', '#account'); if (p.account === '기타' && !p.body?.trim()) e.push('계정과목이 기타이면 내용에 사유', '#body');
+    p.payments = items().map(x => ({ ...x, amount: wonOf(x.amount) }));
+    p.payments.forEach((x, j) => [[!x.payee?.trim(), '받는 곳', 'payee'], [!x.amount, String(items()[j].amount || '').trim() ? '금액을 읽지 못했습니다' : '금액', 'amount'], [!card && !x.bank?.trim(), '입금 계좌', 'bank'], [!card && !x.due, '송금 기한', 'due']].forEach(([no, m, n]) => no && e.push(p.payments.length > 1 ? `지급 내역 ${j + 1}번째 줄: ${m}` : m, `#it_${j}_${n}`)));
+    if (!card && D.me !== fin && (end?.email !== fin || end.role !== '결재')) e.push(`마지막 결재자는 ${M(fin).name}`, `[data-who="${slots.findLastIndex(x => x.role !== '참조')}"]`);
   }
-  slots.forEach((x, j) => { if (!x.email && (slots.length > 1 || D.me !== fin)) e.push(x.role === '참조' ? '참조할 사람을 고르거나 칸을 빼기' : `${j + 1}차 결재자`); });
+  slots.forEach((x, j) => { if (!x.email && (slots.length > 1 || D.me !== fin)) e.push(x.role === '참조' ? '참조할 사람을 고르거나 칸을 빼기' : `${j + 1}차 결재자`, `[data-who="${j}"]`); });
   if (end && end.role !== '결재') e.push('결재선의 마지막은 합의가 아니라 결재');
-  errs = e; if (e.length) { draw(); scrollTo(0, 0); return; }
+  errs = err; if (err.length) { draw(); jump(err.find(x => x.s && document.querySelector(x.s))); return say(`${err.length}가지를 채워야 올릴 수 있습니다. 빨간 칸을 확인해 주십시오.`); }
+  if (!await sure(p, files)) return;
   const ok = await run(async () => {
-    const { data: { session } } = await db.auth.getSession(); p.files = [];
+    const { data: { session } } = await db.auth.getSession(); if (!session) throw new Error('로그인을 확인하지 못했습니다. 인터넷 연결을 확인한 뒤 다시 눌러 주십시오.'); p.files = [];
     for (const f of files) {
       const ext = (/\.[A-Za-z0-9]{1,8}$/.exec(f.name) || [''])[0], path = `${session.user.id}/${crypto.randomUUID()}${ext}`;
-      const sha256 = await sha(await f.arrayBuffer()), { error } = await db.storage.from('files').upload(path, f); if (error) throw new Error('첨부를 올리지 못했습니다: ' + f.name);
+      const sha256 = await sha(await f.arrayBuffer()), { error } = await db.storage.from('files').upload(path, f); if (error) throw new Error(net(error.message || '') ? error.message : '첨부를 올리지 못했습니다: ' + f.name);
       p.files.push({ path, name: f.name, sha256, size: f.size });
     }
-    await rpc('submit_document', { p }); F = {}; tab = 'box'; keep();
+    await rpc('submit_document', { p }).catch(x => { throw net(x.message) ? new Error('인터넷이 끊겨 올라갔는지 확인하지 못했습니다. 적은 내용은 남아 있습니다. 연결된 뒤 결재함의 「내가 올린 문서」에 없으면 다시 올려 주십시오.') : x; }); F = {}; tab = 'box'; keep();
   }, '결재를 올렸습니다.');
   if (ok) scrollTo(0, 0);
 }
@@ -514,25 +602,34 @@ function field(t) {
   const g = /^(it|ld)_(\d+)_(\w+)$/.exec(t.id);
   if (g) (g[1] === 'it' ? items() : ldays())[+g[2]][g[3]] = t.value;
   else if (t.type === 'checkbox') F[t.id] = t.checked;
-  else if (t.type === 'file') F.files = [...t.files];
+  else if (t.type === 'file') return;
   else F[t.id] = t.value;
 }
 document.addEventListener('input', e => { const g = e.target.dataset, k = g.gd || g.gn, a = g.ad || g.an; if (a) { const v = G.a[a] = G.a[a] || {}; v[g.ad ? 'd' : 'n'] = e.target.value; return; } if (!k) return; const x = G.v[k] = G.v[k] || {}; x[g.gd ? 'd' : 'n'] = e.target.value; const u = leaveUse(k, F.gy || today().slice(0, 4)), n = numOf(x.d) || 0, c = document.querySelector(`[data-gleft="${CSS.escape(k)}"]`); if (c) c.textContent = n ? n1((u.total || 0) - u.used + n) : ''; });
-document.addEventListener('input', e => { if (e.target.id === 'memo' && open) { memoKeep(open, e.target.value); if (e.target.getAttribute('aria-invalid')) { e.target.removeAttribute('aria-invalid'); $('toast').textContent = ''; } } });
+document.addEventListener('input', e => { if (e.target.id === 'memo' && open) { memoKeep(open, e.target.value); grow(); if (e.target.getAttribute('aria-invalid')) { e.target.removeAttribute('aria-invalid'); $('toast').textContent = ''; } } });
 document.addEventListener('toggle', e => { if (e.target.id === 'holbox') holOpen = e.target.open; }, true);
 document.addEventListener('focusout', e => { const k = e.target.dataset?.gj; if (!k || (M(k).joined || '') === e.target.value || !e.target.validity.valid) return; run(() => rpc('set_joined', { p_email: k, p_day: e.target.value || null }), `${M(k).name}님의 입사일을 저장했습니다.`); });
-document.addEventListener('input', e => { if (e.target.closest('#form')) { field(e.target); if ($('after')) $('after').textContent = leaveAfter(); } });
+document.addEventListener('input', e => { if (e.target.closest('#form')) { field(e.target); mended(e.target); sums(e.target); keep(); if (e.target.id === 'body' && $('tabprev')) $('tabprev').innerHTML = tablePrev(); if ($('after')) $('after').textContent = leaveAfter(); } });
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'oldfile' && t.files[0]) return run(async () => { let a; try { a = JSON.parse(await t.files[0].text()); } catch { throw new Error('JSON 파일이 아닙니다.'); } if (!Array.isArray(a)) throw new Error('문서 목록이 아닙니다.'); let n = 0; for (let i = 0; i < a.length; i += 200) n += await rpc(a[0]?.view ? 'import_views' : 'import_old', { p: a.slice(i, i + 200) }); say(`${a.length}건 가운데 ${n}건을 넣었습니다. 나머지는 이미 있던 문서입니다.`); });
   if (t.id === 'chatfile' && t.files[0]) return run(async () => { await rpc('set_chat_key', { p_key: await t.files[0].text() }); C.chat = true; }, '열쇠를 저장했습니다. 시험 발송을 눌러 확인해 주십시오.');
   if (t.id === 'bm' || t.id === 'bc') { B[t.id === 'bm' ? 'm' : 'c'] = t.value; B.id = 0; B.n = 100; return draw(); }
   if (t.dataset.fin) return run(() => rpc('set_final_approver', { p_company: t.dataset.fin, p_email: t.value }), '최종 결재자를 바꿨습니다.');
-  if (!t.closest('#form')) return; field(t);
+  if (!t.closest('#form')) return;
+  if (t.id === 'files') { const had = F.files || []; F.files = [...had, ...[...t.files].filter(f => !had.some(o => o.name === f.name && o.size === f.size && o.lastModified === f.lastModified))]; delete F.lost; mended(t); draw(); return $('files').focus({ preventScroll: true }); }
+  const am = /^it_(\d+)_amount$/.exec(t.id); if (am) { const n = wonOf(t.value); if (n) t.value = n.toLocaleString('ko-KR'); }
+  field(t); mended(t); sums(t); keep();
   if (t.dataset.role || t.dataset.who) { const w = t.dataset.who, j = +(w ?? t.dataset.role); F.line = lineNow().map((x, i) => i === j ? { ...x, [w ? 'email' : 'role']: t.value } : x); draw(); keep(); document.querySelector(`[data-${w ? 'who' : 'role'}="${j}"]`)?.focus(); }
-  else if (['how', 'company', 'account'].includes(t.id)) { if (t.id === 'company') delete F.line; errs = []; draw(); $(t.id)?.focus(); }
+  else if (['how', 'company', 'account'].includes(t.id)) { if (t.id === 'company') delete F.line; if (t.id !== 'account') errs = []; draw(); $(t.id)?.focus(); }
   else if (/^it_\d+_payee$/.test(t.id)) { const x = items()[+t.id.split('_')[1]], old = D.docs.flatMap(d => d.payments).find(y => y.payee === t.value.trim() && y.bank); if (old && !x.bank) { x.bank = old.bank; draw(); } }
 });
+document.addEventListener('paste', e => {
+  const t = e.target, x = e.clipboardData?.getData('text/plain') || ''; if (t.id !== 'body' || kind === 'leave' || !x.includes('\t')) return;
+  e.preventDefault(); const a = t.value.slice(0, t.selectionStart), z = t.value.slice(t.selectionEnd), put = (a && !a.endsWith('\n') ? '\n' : '') + sheetRows(x).map(r => r.join('\t')).join('\n') + (z.startsWith('\n') ? '' : '\n');
+  if (!document.execCommand('insertText', false, put)) { t.setRangeText(put, t.selectionStart, t.selectionEnd, 'end'); t.dispatchEvent(new Event('input', { bubbles: true })); }
+});
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches?.('#form input:not([type=file]):not([type=checkbox])')) e.preventDefault(); }); // 엔터로는 올라가지 않는다
 document.addEventListener('submit', e => {
   e.preventDefault(); if (e.target.id === 'form') submit();
   else if (e.target.id === 'askform') { const v = $('askkey').value.trim(); if (!v) return say('열쇠를 넣어 주십시오.'); $('askkey').value = ''; run(async () => { await rpc('set_ask_key', { p_key: v }); await askTest(); }, '열쇠를 저장했고 연결도 확인했습니다.').then(ok => ok || load().then(draw)); }
@@ -545,19 +642,22 @@ document.addEventListener('submit', e => {
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || busy) return; const s = b.dataset, d = D?.docs.find(x => x.id === open), memo = () => $('memo').value;
   if ((s.open || s.old || s.bold || 'askopen' in s) && !open && !(tab === 'old' && O.doc)) ret = scrollY; // 목록으로 돌아올 때 보던 자리
-  if (!('ok' in s || 'okno' in s || s.paid)) armed = armed === 'ok' ? '' : armed; if (s.tab || s.open || s.old || s.kind) just = null;
+  if (!('ok' in s || 'okno' in s || s.paid)) armed = armed === 'ok' || !('recall' in s) && armed === 'recall' ? '' : armed; if (s.tab || s.open || s.old || s.kind) just = null;
+  if ('again' in s) return location.reload();
   if ('out' in s) { await db.auth.signOut({ scope: 'local' }); return location.reload(); }
-  const redo = () => { $('decide').outerHTML = decideBar(d); document.querySelector('[data-ok]').focus({ preventScroll: true }); };
+  const redo = () => { $('decide').outerHTML = decideBar(d); grow(); document.querySelector('[data-ok]').focus({ preventScroll: true }); };
   if ('okno' in s) { armed = ''; return redo(); }
   if ('ok' in s && armed !== 'ok') { armed = 'ok'; armedAt = Date.now(); $('toast').textContent = ''; return redo(); }
   if ('ok' in s || 'no' in s) {
     const yes = 'ok' in s, agree = turn(d).role === '합의'; if (yes && Date.now() - armedAt < 500) return; // 잇달아 두 번 눌린 것은 확정으로 보지 않는다
     if (!yes && !memo().trim()) { const m = $('memo'); m.setAttribute('aria-invalid', 'true'); m.focus(); return say(agree ? '반대하는 까닭을 의견 칸에 적어 주십시오.' : '반려 사유를 의견 칸에 적어 주십시오.'); }
     return run(async () => { await rpc('decide', { p_doc: open, p_ok: yes, p_note: memo() }); if (yes && d.kind === 'leave') calendar(); memoKeep(d.id, ''); just = { act: yes ? agree ? '동의' : '승인' : agree ? '반대' : '반려', title: d.title }; armed = ''; open = null; tab = 'box'; O.doc = null; O.from = ''; },
-      yes ? agree ? '동의했습니다.' : '승인했습니다.' : agree ? '반대 의견을 남기고 다음 사람에게 넘겼습니다.' : '반려했습니다.').then(ok => ok && scrollTo(0, 0));
+      yes ? agree ? '동의했습니다.' : '승인했습니다.' : agree ? '반대 의견을 남기고 다음 사람에게 넘겼습니다.' : '반려했습니다.').then(async ok => { if (ok) return scrollTo(0, 0); try { await load(); armed = ''; draw(); } catch { redo(); } }); // 그사이 회수되거나 처리된 문서면 단추를 거둔다
   }
   if ('comment' in s) return run(async () => { await rpc('add_comment', { p_doc: open, p_note: memo() }); memoKeep(d.id, ''); }, '의견을 남겼습니다.');
-  if ('recall' in s) return run(async () => { await rpc('recall', { p_doc: open, p_note: memo() }); memoKeep(d.id, ''); if (d.kind === 'leave') calendar(); }, '회수했습니다.');
+  if ('recall' in s && armed !== 'recall') { armed = 'recall'; armedAt = Date.now(); draw(); return document.querySelector('[data-recall]')?.focus({ preventScroll: true }); }
+  if ('recall' in s && Date.now() - armedAt < 500) return;
+  if ('recall' in s) return run(async () => { armed = ''; await rpc('recall', { p_doc: open, p_note: memo() }); memoKeep(d.id, ''); if (d.kind === 'leave') calendar(); }, '회수했습니다.');
   if ('check' in s) return (async () => { try { const r = await rpc('check_doc', { p_doc: open }), bad = []; let far = 0;
     for (const f of d.files) { if (!f.sha256) continue; if ((await onDrive(f))?.moved_at) { far++; continue; } const { data, error } = await db.storage.from('files').download(f.path); if (error || await sha(await data.arrayBuffer()) !== f.sha256) bad.push(f.name); }
     say(r.ok && r.history && !bad.length ? `올린 때와 같습니다. 문서 내용, 이력, 첨부 ${d.files.length - far}개를 다시 계산해 확인했습니다.${far ? ` 드라이브로 옮긴 첨부 ${far}개는 매일 보관 작업이 확인합니다.` : ''}` : '올린 때와 다릅니다: ' + [!r.ok && '문서 내용', !r.history && '이력', ...bad].filter(Boolean).join(', ') + '. 관리자에게 알려 주십시오.'); } catch (x) { say(x.message); } })();
@@ -630,11 +730,12 @@ document.addEventListener('click', async e => {
   else if (s.open) open = +s.open; else if ('back' in s) { open = null; draw(); return scrollTo(0, ret); }
   else if (s.kind) { kind = s.kind; errs = []; delete F.line; delete F.how; }
   else if ('member' in s) { sub = s.member; tab = 'member'; }
-  else if ('copy' in s || 'amend' in s) { kind = kindOf(d); F = { amends: 'amend' in s ? d.id : undefined, project: d.project_id ? String(d.project_id) : d.project === '공통' ? 'none' : undefined, company: d.company, title: d.title, goal: d.goal, body: d.body, note: d.note, secret: d.secret, account: d.account, how: d.pay_method, line: usable(docLine(d)), items: d.payments.length ? d.payments.map(p => ({ payee: p.payee, amount: String(p.amount), bank: p.bank, due: 'amend' in s ? p.due : undefined })) : undefined }; if ('amend' in s) F.note = ''; tab = 'new'; open = null; }
-  else if ('additem' in s) { items().push({}); return draw(); } else if (s.rmitem) { items().splice(+s.rmitem, 1); return draw(); }
-  else if ('addday' in s) { ldays().push({ type: '연차' }); return draw(); } else if (s.rmday) { ldays().splice(+s.rmday, 1); return draw(); }
-  else if (s.up) { const l = [...lineNow()], j = +s.up;[l[j - 1], l[j]] = [l[j], l[j - 1]]; F.line = l; return draw(); }
-  else if (s.del) { const l = [...lineNow()]; l.splice(+s.del, 1); F.line = l; return draw(); }
+  else if ('copy' in s || 'amend' in s) { kind = kindOf(d); F = { amends: 'amend' in s ? d.id : undefined, project: d.project_id ? String(d.project_id) : d.project === '공통' ? 'none' : undefined, company: d.company, title: d.title, goal: d.goal, body: d.body, note: d.note, secret: d.secret, account: d.account, how: d.pay_method, lost: undefined, line: usable(docLine(d)), items: d.payments.length ? d.payments.map(p => ({ payee: p.payee, amount: p.amount.toLocaleString('ko-KR'), bank: p.bank, due: 'amend' in s ? p.due : undefined })) : undefined }; if ('amend' in s) F.note = ''; tab = 'new'; open = null; }
+  else if ('additem' in s) { items().push({}); return draw(); } else if (s.rmitem) { items().splice(+s.rmitem, 1); errs = []; return draw(); }
+  else if (s.rmfile) { F.files = F.files.filter((f, j) => j !== +s.rmfile); return draw(); } else if (s.goto) return jump(errs[+s.goto]);
+  else if ('addday' in s) { ldays().push({ type: '연차' }); return draw(); } else if (s.rmday) { ldays().splice(+s.rmday, 1); errs = []; return draw(); }
+  else if (s.up) { const l = [...lineNow()], j = +s.up;[l[j - 1], l[j]] = [l[j], l[j - 1]]; F.line = l; errs = errs.filter(x => !/data-who/.test(x.s)); return draw(); }
+  else if (s.del) { const l = [...lineNow()]; l.splice(+s.del, 1); F.line = l; errs = errs.filter(x => !/data-who/.test(x.s)); return draw(); }
   else return;
   draw(); scrollTo(0, 0);
 });
@@ -667,7 +768,7 @@ async function login(client_id) {
   db = supabase.createClient(c.url, c.key);
   const { data: { session } } = await db.auth.getSession();
   if (!session) { $('app').innerHTML = '<div class="login"><h2 class="mark"><b>WK</b> Sign</h2><p>싸인은 약속입니다</p><div id="gbtn"></div><p class="sub">회사 메일(wkmg.co.kr) 계정으로만 들어올 수 있습니다.</p></div>'; document.querySelector('header').hidden = document.querySelector('nav').hidden = true; return login(c.google); }
-  try { await load(); } catch (e) { $('app').innerHTML = `<p class="none">${esc(e.message)}</p><button data-out>로그아웃</button>`; return; }
+  try { await load(); } catch (e) { $('app').innerHTML = `<p class="none">${esc(why(e))}</p><div class="act"><button class="go" data-again>다시 시도</button><button data-out>로그아웃</button></div>`; return; }
   if (!D.me) { $('app').innerHTML = '<p class="none">직원 명부에 없는 계정입니다. 관리자에게 등록을 요청하십시오.</p><button data-out>다른 계정으로 로그인</button>'; return; }
   unkeep(); fromLink(); draw();
 })();
