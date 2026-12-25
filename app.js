@@ -32,7 +32,7 @@ const findForm = year => `<form class="act" id="oldfind" role="search"><input id
 const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '지금'}` : '', f.people.length ? '기안자 ' + f.people.join(', ') : '', f.company ? '회사 ' + f.company : '', f.kinds.length ? '종류 ' + f.kinds.join(', ') : '', f.min || f.max ? `금액 ${f.min ? won(f.min) + ' 이상' : ''}${f.min && f.max ? ' ' : ''}${f.max ? won(f.max) + ' 이하' : ''}` : '', f.status ? '상태 ' + f.status : '', ...f.words.map(g => '낱말 ' + g.join(' 또는 '))].filter(Boolean).join(' / ') || '';
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 // 게시할 때마다 버전과 날짜를 올린다. 푸터에 보인다.
-const VER = ['0.26', '2026-12-25'];
+const VER = ['0.27', '2026-12-25'];
 $('foot').textContent = `WK마케팅그룹  |  WK Sign 버전 ${VER[0]} (${VER[1]})`;
 const C = window.WK_CONFIG || {};
 // 새 버전이 게시되면 스스로 새 화면으로 바꾼다. 기안을 쓰는 중이면 바꾸지 않고 알리기만 한다. index.html의 ?v= 숫자가 기준이다.
@@ -233,12 +233,41 @@ function leaveBottom() {
 // 위쪽 메뉴는 결재함과 기안하기뿐이고, 나머지는 결재함에서 들어간다.
 const more = () => !staff() && Object.values(D.final).includes(D.me) ? [['send', '이체 예정']] : [];
 // 관리자 메뉴: 경영지원과 관리자에게만 보인다. 직원·권한과 연결 열쇠는 관리자만 본다. 권한은 데이터베이스에서 한 번 더 막는다.
-const ADM = () => [['lv', '휴가 부여'], ['send', '이체 예정'], ...(me().role === 'admin' ? [['mem', '직원과 권한']] : []), ['pj', '귀속'], ['set', me().role === 'admin' ? '기록과 연결' : '기록 점검']];
-const inAdm = () => staff() && ['lv', 'send', 'mem', 'member', 'pj', 'set'].includes(tab);
+const ADM = () => [['lv', '휴가 부여'], ['send', '이체 예정'], ['bank', '품의·출금 대조'], ...(me().role === 'admin' ? [['mem', '직원과 권한']] : []), ['pj', '귀속'], ['set', me().role === 'admin' ? '기록과 연결' : '기록 점검']];
+const inAdm = () => staff() && ['lv', 'send', 'bank', 'mem', 'member', 'pj', 'set'].includes(tab);
 const todoAdm = () => canGrant() ? D.auto.due.length : 0;
 const admTop = h => inAdm() ? `<div class="top"><h2>관리자</h2></div><div class="kinds" role="group" aria-label="관리자 메뉴">${ADM().map(([k, l]) => `<button data-tab="${k}" aria-pressed="${k === (tab === 'member' ? 'mem' : tab)}">${l}${k === 'lv' && todoAdm() ? ` <span class="cnt">${todoAdm()}</span>` : ''}</button>`).join('')}</div>` : `<div class="top"><h2>${h}</h2></div>`;
 
+// 품의·출금 대조: 통장 출금은 자금 시트의 통장 탭을 누른 사람의 구글 권한으로 읽기만 한다. 짝짓기는 match.js가 한다.
+const SHEET = '1nT1I49Sp2o1uUA9MBnRTc3V5j85x0vuKxtkzT2be_pE', BANK = { WK9743: ['신한 9743', 'WK'], WK9736: ['신한 9736', 'WK'], PP6341: ['신한 6341', 'PP'], PP4210: ['신한 4210', 'PP'], DX8977: ['신한 8977', 'DX'], DX9004: ['신한 9004', 'DX'] };
+const BST = { check: '확인 필요', none: '출금만 있음', open: '품의만 있음', ok: '일치', skip: '대조 제외' }; let B = { r: null, st: 'check', m: '', c: '', id: 0, n: 100 };
+const bankLoad = async () => { const x = await rpc('bank_recon', {}); B.r = { ...Match(x), from: x.from, last: x.last }; };
+const bankRows = tabs => Object.keys(BANK).flatMap((k, i) => (tabs[i] || []).map(([t, , out, memo, bal]) => { const m = /^(20\d\d)[.-](\d\d)[.-](\d\d)[ T]?(\d\d:\d\d:\d\d)?/.exec(String(t ?? '')); return m && Number(out) > 0 ? { account: BANK[k][0], company: BANK[k][1], at: `${m[1]}-${m[2]}-${m[3]} ${m[4] || '00:00:00'}`, amount: Math.round(Number(out)), memo: String(memo ?? '').trim(), balance: Math.round(Number(bal) || 0) } : null; }).filter(Boolean));
+const gsi = () => window.google?.accounts?.oauth2 ? Promise.resolve() : new Promise((ok, no) => { const g = document.createElement('script'); g.src = 'https://accounts.google.com/gsi/client'; g.onload = ok; g.onerror = () => no(new Error('구글 연결을 불러오지 못했습니다.')); document.head.append(g); });
+async function bankSheet() {
+  await gsi(); const tok = await new Promise((ok, no) => google.accounts.oauth2.initTokenClient({ client_id: C.google, scope: 'https://www.googleapis.com/auth/spreadsheets.readonly', login_hint: D.me, prompt: '', callback: t => t.error ? no(new Error('시트를 읽도록 허용하지 않아 멈췄습니다.')) : ok(t.access_token), error_callback: () => no(new Error('구글 창이 닫혀 통장 내역을 읽지 못했습니다.')) }).requestAccessToken());
+  const q = Object.keys(BANK).map(k => 'ranges=' + encodeURIComponent(k + '!B2:F')).join('&'), x = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SHEET}/values:batchGet?${q}&valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING`, { headers: { Authorization: 'Bearer ' + tok } }), j = await x.json();
+  if (!x.ok) { console.error(j.error?.message); throw new Error(x.status === 403 ? '자금 시트를 볼 권한이 없거나 구글 시트 연결이 꺼져 있습니다.' : '자금 시트를 읽지 못했습니다.'); }
+  const n = await rpc('bank_put', { p: bankRows(j.valueRanges.map(v => v.values || [])) }); await bankLoad(); say(n ? `새 출금 ${n}건을 가져왔습니다.` : '새로 생긴 출금이 없습니다.');
+}
+const bankDoc = c => `<button class="lk" ${c.src === 'old' ? `data-bold="${c.id}"` : `data-open="${c.id}"`} ${c.id ? '' : 'disabled'}>${esc(c.doc_no)} ${esc(c.title)}</button>`;
+function bankRow(b) {
+  const on = B.id === b.id, near = b.cands.slice(0, 4);
+  return `<div class="bk"><div class="bh"><span><strong>${esc(b.memo || '내용 없음')}</strong><small>${esc(b.at.slice(0, 10))} ${esc(CO(b.company))} ${esc(b.account)}</small></span><b>${won(b.amount)}</b></div>${b.note ? `<p class="${b.state === 'check' ? 'st on' : 'st'}">${esc(b.note)}</p>` : ''}${b.doc ? `<p>${bankDoc(b.doc)}</p>` : ''}
+    ${on ? `<div class="bf">${near.map(c => `<div class="bc"><span>${bankDoc(c)}<small>${esc(c.drafted)} ${esc(c.drafter)}, ${esc(c.status)}</small></span><button data-bdoc="${esc(c.doc_no)}">이 문서의 출금</button></div>`).join('') || '<p class="sub">금액이 같은 문서를 찾지 못했습니다. 여러 품의를 합쳐 보냈거나 외화로 보낸 건일 수 있습니다.</p>'}
+      <div class="act"><input id="bno" aria-label="문서번호" placeholder="다른 문서번호"><button data-bno>이 번호로 정하기</button></div><div class="act"><input id="bwhy" aria-label="품의가 없는 사유" placeholder="품의가 없는 사유 (예: 자동이체, 세금)" maxlength="100"><button data-bwhy>품의 없는 출금</button></div><button data-bsel="0">닫기</button></div>`
+      : `<div class="ba">${b.fixed ? `<span class="st">${esc(M(b.link.by).name)} 확인</span><button data-bundo="${b.id}">되돌리기</button>` : `${b.state === 'check' && b.doc ? `<button data-byes="${b.id}">확인함</button>` : ''}<button data-bsel="${b.id}">${b.state === 'ok' || b.state === 'skip' ? '고치기' : '정하기'}</button>`}</div>`}</div>`;
+}
 const V = {
+  bank() {
+    if (!B.r) return `${admTop()}<p class="none">통장 출금과 품의를 맞춰 보고 있습니다.</p>`;
+    const mo = x => (x.at || x.completed || '').slice(0, 7), all = [...B.r.rows, ...B.r.open.map(d => ({ ...d, state: 'open' }))], ms = [...new Set(all.map(mo))].sort().reverse(), sel = all.filter(x => (!B.m || mo(x) === B.m) && (!B.c || x.company === B.c)), l = sel.filter(x => x.state === B.st).reverse(), sum = a => a.reduce((t, x) => t + Number(x.amount), 0);
+    return `${admTop()}<div class="act" style="margin-top:0"><select id="bm" aria-label="달"><option value="">전체 기간</option>${ms.map(m => `<option value="${m}" ${B.m === m ? 'selected' : ''}>${+m.slice(0, 4)}년 ${+m.slice(5)}월</option>`).join('')}</select><select id="bc" aria-label="회사"><option value="">세 회사</option>${D.companies.map(c => `<option value="${c.code}" ${B.c === c.code ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select><button data-bload>통장 내역 새로 읽기</button></div>
+    <p class="sub" style="margin:0 0 20px">${B.r.last ? `자금 시트에 있는 ${esc(B.r.from)}부터 ${esc(B.r.last.slice(0, 10))}까지의 출금입니다.` : '아직 가져온 출금이 없습니다. 「통장 내역 새로 읽기」를 눌러 주십시오.'} 자금 시트는 읽기만 합니다.</p>
+    <div class="kinds" role="group" aria-label="대조 결과">${Object.entries(BST).map(([k, n]) => `<button data-bst="${k}" aria-pressed="${k === B.st}">${n} ${sel.filter(x => x.state === k).length}</button>`).join('')}</div>
+    <section class="sec"><h3>${BST[B.st]} ${l.length}건, ${won(sum(l))}</h3><p class="sub" style="padding:12px 0 4px">${{ check: '금액이 같은 품의는 있으나 결재 전에 나갔거나, 두 번 나갔거나, 거래처가 다른 출금입니다.', none: '통장에서 나갔는데 금액이 같은 품의를 찾지 못했습니다. 여러 품의를 합쳐 보낸 경우와 외화 송금도 여기에 나옵니다.', open: '결재는 끝났는데 금액이 같은 출금을 찾지 못했습니다. 카드로 냈거나, 다른 건과 합쳐 보냈거나, 아직 보내지 않은 품의입니다.', ok: '금액과 거래처가 맞거나, 금액이 같은 문서가 하나뿐인 출금입니다.', skip: '회사 계좌 사이의 이동과 급여, 세금처럼 품의 없이 나가는 출금, 품의가 없다고 정한 출금입니다.' }[B.st]}</p>
+    ${l.slice(0, B.n).map(x => B.st === 'open' ? `<div class="bk"><div class="bh"><span>${bankDoc(x)}<small>${esc(x.drafted)} 기안, ${esc(x.completed)} 결재 완료, ${esc(x.drafter)}, ${esc(CO(x.company))}</small></span><b>${won(x.amount)}</b></div></div>` : bankRow(x)).join('') || '<p class="none">해당 건이 없습니다.</p>'}${l.length > B.n ? `<div class="act"><button data-bmore>${l.length - B.n}건 더 보기</button></div>` : ''}</section>`;
+  },
   box() {
     const a = D.docs;
     return `<div class="top"><h2>결재함</h2><button class="go" data-tab="new">새로 기안하기</button></div>${findForm(false)}${more().length ? `<div class="kinds" style="margin:14px 0 0">${more().map(([k, l]) => `<button data-tab="${k}">${l}</button>`).join('')}</div>` : ''}`
@@ -396,6 +425,7 @@ document.addEventListener('input', e => { if (e.target.closest('#form')) { field
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'oldfile' && t.files[0]) return run(async () => { let a; try { a = JSON.parse(await t.files[0].text()); } catch { throw new Error('JSON 파일이 아닙니다.'); } if (!Array.isArray(a)) throw new Error('문서 목록이 아닙니다.'); let n = 0; for (let i = 0; i < a.length; i += 200) n += await rpc(a[0]?.view ? 'import_views' : 'import_old', { p: a.slice(i, i + 200) }); say(`${a.length}건 가운데 ${n}건을 넣었습니다. 나머지는 이미 있던 문서입니다.`); });
+  if (t.id === 'bm' || t.id === 'bc') { B[t.id === 'bm' ? 'm' : 'c'] = t.value; B.id = 0; B.n = 100; return draw(); }
   if (t.dataset.fin) return run(() => rpc('set_final_approver', { p_company: t.dataset.fin, p_email: t.value }), '최종 결재자를 바꿨습니다.');
   if (!t.closest('#form')) return; field(t);
   if (t.dataset.role || t.dataset.who) { const w = t.dataset.who, j = +(w ?? t.dataset.role); F.line = lineNow().map((x, i) => i === j ? { ...x, [w ? 'email' : 'role']: t.value } : x); draw(); keep(); document.querySelector(`[data-${w ? 'who' : 'role'}="${j}"]`)?.focus(); }
@@ -436,7 +466,15 @@ document.addEventListener('click', async e => {
   if (s.pj) return run(() => rpc('set_project_active', { p_id: +s.pj, p_active: !!s.on }), '바꿨습니다.');
   if (s.rmhol) return run(() => rpc('set_holiday', { p_day: s.rmhol, p_name: '' }), '공휴일에서 뺐습니다.');
   if (s.old) return run(async () => { O.doc = await rpc('old_doc', { p_id: +s.old }); }).then(() => scrollTo(0, 0));
-  if ('oldback' in s) { O.doc = null; return draw(); }
+  if ('oldback' in s) { O.doc = null; if (O.from) { tab = O.from; O.from = ''; } return draw(); }
+  if (s.bold) return run(async () => { O.doc = await rpc('old_doc', { p_id: +s.bold }); O.from = 'bank'; tab = 'old'; }).then(() => scrollTo(0, 0));
+  if (s.bst) { B.st = s.bst; B.id = 0; B.n = 100; return draw(); }
+  if ('bmore' in s) { B.n += 100; return draw(); }
+  if ('bsel' in s) { B.id = +s.bsel; return draw(); }
+  if ('bload' in s) return run(bankSheet);
+  if (s.bundo) return run(async () => { await rpc('bank_unlink', { p_id: +s.bundo }); await bankLoad(); }, '정한 것을 되돌렸습니다.');
+  if (s.byes || s.bdoc || 'bno' in s || 'bwhy' in s) { const id = +(s.byes || B.id), x = B.r.rows.find(v => v.id === id), doc = s.byes ? x.doc.doc_no : s.bdoc || ('bno' in s ? $('bno').value.trim() : null), why = 'bwhy' in s ? $('bwhy').value.trim() : s.byes ? x.note : ''; if (doc === '') return say('문서번호를 적어 주십시오.');
+    return run(async () => { await rpc('bank_link', { p_id: id, p_doc: doc, p_note: why }); B.id = 0; await bankLoad(); }, doc ? '품의와 연결했습니다.' : '품의 없는 출금으로 정했습니다.'); }
   if (s.askopen) { open = +s.askopen; draw(); return scrollTo(0, 0); }
   if (s.oldpage) { O.page = +s.oldpage; return run(askPage).then(() => scrollTo(0, 0)); }
   if ('clear' in s) { F = {}; errs = []; return draw(); }
@@ -465,7 +503,7 @@ document.addEventListener('click', async e => {
   if (s.oldpic) { const i = +s.oldpic, f = O.doc.images[i]; return fromDrive(f.name, { p_old: true, p_id: O.doc.id, p_idx: O.doc.files.length + i }); }
   if (s.oldfile) return fromDrive(O.doc.files[+s.oldfile].name, { p_old: true, p_id: O.doc.id, p_idx: +s.oldfile });
   if (s.file) { const g = await onDrive(d.files.find(f => f.path === s.file)); if (g?.moved_at) return fromDrive(d.files.find(f => f.path === s.file).name, { p_old: false, p_id: d.files.find(f => f.path === s.file).id }); const { data, error } = await db.storage.from('files').createSignedUrl(s.file, 120); return error ? say('파일을 열지 못했습니다.') : location.assign(data.signedUrl); }
-  if (s.tab) { if (!staff() && ['lv', 'mem', 'pj', 'set'].includes(s.tab)) return; tab = s.tab; open = null; errs = []; feedKey = backKey = ''; armed = ''; if (tab === 'box') { try { await load(); } catch (x) { say(x.message); } } }
+  if (s.tab) { if (!staff() && ['lv', 'bank', 'mem', 'pj', 'set'].includes(s.tab)) return; tab = s.tab; open = null; errs = []; feedKey = backKey = ''; armed = ''; if (tab === 'bank') { draw(); return run(bankLoad); } if (tab === 'box') { try { await load(); } catch (x) { say(x.message); } } }
   else if (s.open) open = +s.open; else if ('back' in s) open = null;
   else if (s.kind) { kind = s.kind; errs = []; delete F.line; delete F.how; }
   else if ('member' in s) { sub = s.member; tab = 'member'; }
