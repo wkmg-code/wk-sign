@@ -9,7 +9,7 @@ const kindOf = d => d.kind === 'pay' && !d.payments.length || d.kind === 'seal' 
 // 하이웍스 회계지원에 등록되어 있던 계정과목 16종 그대로.
 const ACC = ['컨설팅지출', '수수료비용', '복리후생비(야근식대)', '복리후생비(기타식대)', '복리후생비(기타그외)', '여비교통비', '접대비', '회의비', '소모품비', '도서인쇄비', '통신비(우편발송)', '운반비(택배발송)', '차량유지비', '보험료', '교육운영비', '급여', '기타'];
 const LEAVE = { '연차': ['연차', 8], '오전 반차': ['연차', 4], '오후 반차': ['연차', 4], '경조휴가': ['경조휴가', 8], '대체휴무': ['대체휴무', 8] };
-let db, D, tab = 'box', open = null, kind = 'gen', F = {}, errs = [], busy = false, sub = '', armed = '', aud = null, feedKey = '', backKey = '', O = { q: '', year: '', page: 0, data: null, doc: null };
+let db, D, tab = 'box', open = null, kind = 'gen', F = {}, errs = [], busy = false, sub = '', armed = '', aud = null, chatBad = null, feedKey = '', backKey = '', O = { q: '', year: '', page: 0, data: null, doc: null };
 // 문장 검색: 서버의 AI가 문장을 조건으로만 바꾸고, 찾는 일은 데이터베이스가 내 권한으로 한다. AI를 못 쓰면 낱말 검색으로 넘어간다.
 async function askTest() { const { data, error } = await db.functions.invoke('ask', { body: { q: '작년 300만원 이상 인쇄비' } }); if (error || data?.error || data.filter?.min !== 3000000) throw new Error('열쇠는 저장되어 있으나 연결 시험에 실패했습니다: ' + (data?.error || '검색 서버가 답하지 않습니다.')); }
 async function askLoad() {
@@ -32,7 +32,7 @@ const findForm = year => `<form class="act" id="oldfind" role="search"><input id
 const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '지금'}` : '', f.people.length ? '기안자 ' + f.people.join(', ') : '', f.company ? '회사 ' + f.company : '', f.kinds.length ? '종류 ' + f.kinds.join(', ') : '', f.min || f.max ? `금액 ${f.min ? won(f.min) + ' 이상' : ''}${f.min && f.max ? ' ' : ''}${f.max ? won(f.max) + ' 이하' : ''}` : '', f.status ? '상태 ' + f.status : '', ...f.words.map(g => '낱말 ' + g.join(' 또는 '))].filter(Boolean).join(' / ') || '';
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 // 게시할 때마다 버전과 날짜를 올린다. 푸터에 보인다.
-const VER = ['0.27', '2026-12-25'];
+const VER = ['0.28', '2026-12-25'];
 $('foot').textContent = `WK마케팅그룹  |  WK Sign 버전 ${VER[0]} (${VER[1]})`;
 const C = window.WK_CONFIG || {};
 // 새 버전이 게시되면 스스로 새 화면으로 바꾼다. 기안을 쓰는 중이면 바꾸지 않고 알리기만 한다. index.html의 ?v= 숫자가 기준이다.
@@ -103,10 +103,12 @@ async function rpc(name, args) {
   if (error) throw new Error(error.message || '처리하지 못했습니다.');
   return data;
 }
-async function load() { const [a, c, w, k] = await Promise.all([rpc('load_all', {}), rpc('cc_all', {}), rpc('leave_due', {}), rpc('ask_on', {})]); C.ask = k; a.auto = w || { due: [], next: [] }; a.docs.forEach(d => { d.later = c.filter(x => +x.doc_id === +d.id); }); D = a; }
+async function load() { const [a, c, w, k, h] = await Promise.all([rpc('load_all', {}), rpc('cc_all', {}), rpc('leave_due', {}), rpc('ask_on', {}), rpc('chat_on', {})]); C.ask = k; C.chat = h; a.auto = w || { due: [], next: [] }; a.docs.forEach(d => { d.later = c.filter(x => +x.doc_id === +d.id); }); D = a; }
+// 쌓인 챗 알림을 보내 달라고 서버에 알린다. 실패해도 다음에 누가 앱을 쓸 때 다시 보낸다.
+const chat = () => { if (C.chat) db.functions.invoke('notify', { body: {} }).catch(() => {}); };
 async function run(job, done) {
   if (busy) return; busy = true; $('app').classList.add('busy');
-  try { await job(); await load(); if (done) say(done); draw(); return true; }
+  try { await job(); await load(); chat(); if (done) say(done); draw(); return true; }
   catch (e) { say(e.message); return false; }
   finally { busy = false; $('app').classList.remove('busy'); }
 }
@@ -334,6 +336,7 @@ const V = {
     ${adm ? `<section class="sec"><h3>문장 검색 (Claude API)</h3><p style="padding:14px 0">${C.ask ? '열쇠가 등록되어 있습니다. 결재함 검색창에서 「작년에 김봉수가 올린 300만원 넘는 인쇄비」처럼 찾을 수 있습니다.' : '열쇠를 넣으면 문서를 문장으로 찾을 수 있습니다. 지금은 금액, 기간, 회사, 기안자 조건과 낱말만 알아듣습니다.'} 모델은 Claude Haiku 5.5입니다. AI에는 질문 문장과 오늘 날짜, 직원·회사 이름만 보내고 기안 내용은 보내지 않습니다.</p>
       <form class="act" id="askform" autocomplete="off"><input id="askkey" type="password" autocomplete="off" aria-label="Claude API 열쇠" placeholder="${C.ask ? '새 열쇠로 바꿀 때만 입력' : 'sk-ant-로 시작하는 열쇠'}"><button class="go">저장하고 시험</button></form>
       <p class="sub">열쇠는 암호화해 보관하며 화면에 다시 보이지 않습니다.${C.ask ? ' <button type="button" data-asktest>연결 시험</button> <button type="button" data-askoff>열쇠 지우기</button>' : ''}</p></section>
+    <section class="sec"><h3>구글 챗 알림</h3><p style="padding:14px 0">${C.chat ? '켜져 있습니다. 결재 요청, 승인과 반려, 의견, 이체 완료를 받는 사람의 챗으로 보냅니다. 비공개 문서는 제목과 금액을 적지 않습니다.' : '구글에서 받은 JSON 열쇠 파일을 올리면 켜집니다. 켜기 전에 쌓인 알림은 보내지 않습니다.'}</p><div class="act"><input id="chatfile" type="file" accept=".json,application/json" aria-label="구글 챗 열쇠 파일"></div><p class="sub">열쇠는 암호화해 보관하며 화면에 다시 보이지 않습니다. 올린 뒤에는 내려받은 파일을 지우십시오.</p>${C.chat ? `<div class="act"><button data-chattest>나에게 시험 발송</button><button data-chatstate>못 보낸 알림 보기</button><button data-chatoff>끄기</button></div>${chatBad ? (chatBad.length ? chatBad.map(x => `<p class="sub">${esc(x.name)} ${x.n}건: ${esc(x.why)}</p>`).join('') : '<p class="sub">최근 사흘 동안 못 보낸 알림이 없습니다.</p>') : ''}` : ''}</section>
     <section class="sec"><h3>재무 시트 연결</h3><p style="padding:14px 0">재무 시트의 스크립트가 결재가 끝난 이체 건을 읽어 갈 때 쓰는 열쇠입니다. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p><button data-feedkey>열쇠 새로 만들기</button>${feedKey ? `<div class="act"><input readonly aria-label="새 열쇠" value="${esc(feedKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다. 재무 시트 스크립트 속성에만 넣고, 문서나 메일에는 적지 마십시오.</p>` : ''}</section>
     <section class="sec"><h3>드라이브 보관</h3><p style="padding:14px 0">매일 사본을 만들고 첨부를 드라이브로 옮기는 스크립트가 쓰는 열쇠입니다. 모든 결재 내용을 읽을 수 있으니 스크립트 속성에만 넣으십시오. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p><button data-backkey>보관 열쇠 새로 만들기</button>${backKey ? `<div class="act"><input readonly aria-label="새 보관 열쇠" value="${esc(backKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다.</p>` : ''}</section>
     <section class="sec"><h3>과거 기안 옮겨 넣기</h3><p style="padding:14px 0">하이웍스 백업을 변환한 파일(old_docs.json, 표 모양은 old_views.json)을 올립니다. 이미 있는 문서번호는 건너뛰고, 넣은 뒤에는 고치거나 지울 수 없습니다.</p><input id="oldfile" type="file" accept=".json,application/json" aria-label="과거 기안 파일"></section>` : ''}`;
@@ -425,6 +428,7 @@ document.addEventListener('input', e => { if (e.target.closest('#form')) { field
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'oldfile' && t.files[0]) return run(async () => { let a; try { a = JSON.parse(await t.files[0].text()); } catch { throw new Error('JSON 파일이 아닙니다.'); } if (!Array.isArray(a)) throw new Error('문서 목록이 아닙니다.'); let n = 0; for (let i = 0; i < a.length; i += 200) n += await rpc(a[0]?.view ? 'import_views' : 'import_old', { p: a.slice(i, i + 200) }); say(`${a.length}건 가운데 ${n}건을 넣었습니다. 나머지는 이미 있던 문서입니다.`); });
+  if (t.id === 'chatfile' && t.files[0]) return run(async () => { await rpc('set_chat_key', { p_key: await t.files[0].text() }); C.chat = true; }, '열쇠를 저장했습니다. 시험 발송을 눌러 확인해 주십시오.');
   if (t.id === 'bm' || t.id === 'bc') { B[t.id === 'bm' ? 'm' : 'c'] = t.value; B.id = 0; B.n = 100; return draw(); }
   if (t.dataset.fin) return run(() => rpc('set_final_approver', { p_company: t.dataset.fin, p_email: t.value }), '최종 결재자를 바꿨습니다.');
   if (!t.closest('#form')) return; field(t);
@@ -451,6 +455,9 @@ document.addEventListener('click', async e => {
     for (const f of d.files) { if (!f.sha256) continue; if ((await onDrive(f))?.moved_at) { far++; continue; } const { data, error } = await db.storage.from('files').download(f.path); if (error || await sha(await data.arrayBuffer()) !== f.sha256) bad.push(f.name); }
     say(r.ok && r.history && !bad.length ? `올린 때와 같습니다. 문서 내용, 이력, 첨부 ${d.files.length - far}개를 다시 계산해 확인했습니다.${far ? ` 드라이브로 옮긴 첨부 ${far}개는 매일 보관 작업이 확인합니다.` : ''}` : '올린 때와 다릅니다: ' + [!r.ok && '문서 내용', !r.history && '이력', ...bad].filter(Boolean).join(', ') + '. 관리자에게 알려 주십시오.'); } catch (x) { say(x.message); } })();
   if ('audit' in s) return run(async () => { aud = await rpc('audit', {}); });
+  if ('chattest' in s) return run(async () => { await rpc('chat_test', {}); const { data, error } = await db.functions.invoke('notify', { body: {} }); if (error || data?.error) throw new Error('발송 서버가 답하지 않았습니다. 열쇠와 챗 설정을 확인해 주십시오.'); if (!data.sent) throw new Error('보내지 못했습니다. 「못 보낸 알림 보기」에서 까닭을 확인해 주십시오.'); }, '챗으로 시험 알림을 보냈습니다.');
+  if ('chatstate' in s) return run(async () => { chatBad = (await rpc('chat_state', {})).bad; });
+  if ('chatoff' in s) return run(async () => { await rpc('set_chat_key', { p_key: '' }); C.chat = false; }, '챗 알림을 껐습니다.');
   if ('asktest' in s) return run(askTest, '연결되어 있습니다.');
   if ('askoff' in s) return run(() => rpc('set_ask_key', { p_key: '' }), '열쇠를 지웠습니다.');
   if ('feedkey' in s) return run(async () => { feedKey = await rpc('new_feed_key', {}); }, '새 열쇠를 만들었습니다.');
