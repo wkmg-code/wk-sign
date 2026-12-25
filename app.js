@@ -10,7 +10,21 @@ const LEAVE = { '연차': ['연차', 8], '오전 반차': ['연차', 4], '오후
 let db, D, tab = 'box', open = null, kind = 'pay', F = {}, errs = [], busy = false, sub = '', q = '', armed = '', aud = null, feedKey = '', backKey = '', O = { q: '', year: '', page: 0, data: null, doc: null };
 const oldLoad = async () => { O.data = await rpc('old_search', { p_q: O.q, p_year: O.year ? +O.year : null, p_page: O.page }); };
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+const C = window.WK_CONFIG || {};
 const onDrive = async f => (await db.from('drive_files').select('drive_id,moved_at').eq('attachment_id', f.id).maybeSingle()).data;
+// 드라이브에 있는 첨부는 표를 받아 스크립트에서 꺼낸다. 문서와 그림만 바로 보이고, 나머지는 내려받는다(파일 속 코드가 앱에서 실행되지 않게).
+const SHOW = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
+async function fromDrive(name, args) {
+  const type = SHOW[(name.split('.').pop() || '').toLowerCase()], w = type ? window.open('', '_blank') : null;
+  try {
+    if (!C.files) throw new Error('드라이브 연결이 아직 설정되지 않았습니다.');
+    say('첨부를 여는 중입니다. 몇 초 걸릴 수 있습니다.');
+    const r = await (await fetch(C.files + '?t=' + await rpc('file_ticket', args))).json(); if (r.error) throw new Error(r.error);
+    const b = Uint8Array.from(atob(r.data), c => c.charCodeAt(0)); if (r.sha256 && await sha(b) !== r.sha256) throw new Error('파일이 올릴 때와 다릅니다. 관리자에게 알려 주십시오.');
+    const u = URL.createObjectURL(new Blob([b], { type: type || 'application/octet-stream' })); setTimeout(() => URL.revokeObjectURL(u), 600000);
+    if (w) w.location = u; else { const a = document.createElement('a'); a.href = u; a.download = r.name; a.click(); } say('첨부를 열었습니다.');
+  } catch (x) { w?.close(); say(x.message || '첨부를 열지 못했습니다.'); }
+}
 const sha = async b => hex(await crypto.subtle.digest('SHA-256', b));
 const today = () => kst(Date.now());
 const wd = day => '일월화수목금토'[new Date(day + 'T00:00').getDay()];
@@ -38,7 +52,7 @@ async function rpc(name, args) {
   if (error) throw new Error(error.message || '처리하지 못했습니다.');
   return data;
 }
-async function load() { D = await rpc('load_all', {}); }
+async function load() { const [a, c] = await Promise.all([rpc('load_all', {}), rpc('cc_all', {})]); a.docs.forEach(d => { d.later = c.filter(x => +x.doc_id === +d.id); }); D = a; }
 async function run(job, done) {
   if (busy) return; busy = true; $('app').classList.add('busy');
   try { await job(); await load(); if (done) say(done); draw(); return true; }
@@ -69,6 +83,13 @@ const paying = () => kind === 'exp' || (kind === 'pay' && F.money === '지급 �
 const method = () => F.how || (kind === 'exp' ? '개인 선지출' : '계좌이체');
 const salary = () => paying() && F.account === '급여';
 const usable = l => l.filter(x => x.email !== D.me && D.members.some(m => m.email === x.email && m.active));
+// 나중에 더한 참조: 끝난 품의와 과거 품의에도 볼 사람을 더한다.
+const ccs = d => [...d.ccs, ...d.later.map(c => c.email)];
+const ccForm = (old, d, have, own) => {
+  const may = old || !d.secret || d.drafter === D.me, pick = D.members.filter(m => m.active && m.email !== D.me && !have.includes(m.email) && !d.later.some(c => c.email === m.email));
+  if (!may && !d.later.length) return '';
+  return `<section class="sec"><h3>참조 추가</h3><p class="sub" style="padding-top:12px">더한 사람은 이 문서와 첨부를 볼 수 있습니다.</p>${d.later.map(c => `<div class="pay"><span><strong>${esc(M(c.email).name)}</strong><small>${esc(M(c.by).name)}님이 더함</small></span>${c.by === D.me || own || me().role === 'admin' ? `<button data-rmcc="${c.id}" aria-label="${esc(M(c.email).name)} 참조 빼기">빼기</button>` : ''}</div>`).join('')}${may ? `<div class="act"><select id="ccwho" aria-label="참조할 사람"><option value="">참조할 사람 선택</option>${pick.map(m => `<option value="${esc(m.email)}">${esc(m.name)}</option>`).join('')}</select><button data-addcc>참조 추가</button></div>` : ''}</section>`;
+};
 const docLine = d => [...d.approvers.map(a => ({ email: a.email, role: a.role })), ...d.ccs.map(email => ({ email, role: '참조' }))];
 // 결재선은 칸으로 쌓는다. 처음에는 1차 칸 하나만 있고, 추가할 때마다 다음 차례 칸이 생긴다. 참조는 순서가 없어 뒤로 모은다.
 const lineNow = () => F.line || [{ email: '', role: '결재' }];
@@ -91,7 +112,7 @@ const V = {
     const s = q.trim().toLowerCase(), hit = d => !s || [d.title, d.doc_no, d.project, M(d.drafter).name, ...d.payments.map(p => p.payee)].join(' ').toLowerCase().includes(s), a = D.docs.filter(hit);
     return `<div class="top"><h2>결재함</h2><button class="go" data-tab="new">새로 기안하기</button></div><form class="act" id="find"><input id="q" aria-label="문서 검색" placeholder="제목, 문서번호, 기안자, 받는 곳, 귀속" value="${esc(q)}"><button>검색</button></form>`
       + list('내가 처리할 문서', a.filter(mine), '현재 결재하거나 합의할 문서가 없습니다.') + list('내가 올린 문서', a.filter(d => d.drafter === D.me), '올린 문서가 없습니다.')
-      + list('참조된 문서', a.filter(d => d.ccs.includes(D.me)), '참조된 문서가 없습니다.') + list('그 밖에 볼 수 있는 문서', a.filter(d => d.drafter !== D.me && !mine(d) && !d.ccs.includes(D.me)), '해당 문서가 없습니다.');
+      + list('참조된 문서', a.filter(d => ccs(d).includes(D.me)), '참조된 문서가 없습니다.') + list('그 밖에 볼 수 있는 문서', a.filter(d => d.drafter !== D.me && !mine(d) && !ccs(d).includes(D.me)), '해당 문서가 없습니다.');
   },
   new() {
     const v = n => esc(F[n] ?? ''), i = (n, l, x = '') => `<label for="${n}">${l}<input id="${n}" value="${v(n)}" ${x}></label>`;
@@ -133,12 +154,13 @@ const V = {
   old() {
     if (O.doc) { const d = O.doc, r = [['문서번호', d.doc_no], ['양식', d.form], ['기안', [d.drafter, d.dept, d.drafted].filter(Boolean).join(', ')], ['상태', [d.status, d.completed].filter(Boolean).join(', ')], ['금액 (본문에서 읽음)', d.amount ? won(d.amount) : ''], ['참조·수신', d.refs.map(x => x.name).join(', ')], ['내용', d.body]].filter(x => x[1]);
       return `<button data-oldback>목록으로</button><br><br><p class="sub">지난 문서 (하이웍스)</p><h2>${esc(d.title)}</h2><ol class="path">${d.line.map(a => `<li class="did"><small>${esc([a.role, a.decision, (a.at || '').slice(0, 10)].filter(Boolean).join(' '))}</small>${esc(a.name)}</li>`).join('')}</ol><dl>${r.map(([a, b]) => `<dt>${a}</dt><dd style="white-space:pre-wrap">${esc(b)}</dd>`).join('')}</dl>
-      ${d.files.length ? `<section class="sec"><h3>첨부</h3>${d.files.map(f => `<p style="padding:8px 0">${/^https:\/\//.test(f.url || '') ? `<a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.name)}</a>` : esc(f.name)}${f.size ? ` <small>${esc(f.size)}</small>` : ''}</p>`).join('')}${d.files.some(f => !f.url) ? '<p class="sub">첨부 파일은 회사 드라이브의 하이웍스 보관 폴더에 문서번호별로 있습니다.</p>' : ''}</section>` : ''}
+      ${d.files.length ? `<section class="sec"><h3>첨부</h3>${d.files.map((f, j) => `<p style="padding:8px 0"><button data-oldfile="${j}">${esc(f.name)}</button>${f.size ? ` <small>${esc(f.size)}</small>` : ''}</p>`).join('')}</section>` : ''}
+      ${ccForm(true, d, [], false)}
       ${d.notes.length ? `<section class="sec"><h3>이력과 의견</h3>${d.notes.map(a => `<p style="padding:10px 4px;border-bottom:1px solid var(--line);white-space:pre-wrap">${esc(a.at || '')} ${esc(a.name)} ${esc([a.what, a.text].filter(Boolean).join(': '))}</p>`).join('')}</section>` : ''}<p class="sub" style="padding-top:18px">하이웍스에서 옮겨 온 기록입니다. 고칠 수 없습니다.</p>`; }
     const t = O.data, last = Math.max(0, Math.ceil(t.total / 50) - 1);
     return `<div class="top"><h2>지난 문서</h2></div><form class="act" id="oldfind"><input id="oq" aria-label="지난 문서 검색" placeholder="제목, 문서번호, 기안자, 내용" value="${esc(O.q)}"><select id="oy" aria-label="연도"><option value="">전체 연도</option>${t.years.map(y => `<option ${String(y) === String(O.year) ? 'selected' : ''}>${y}</option>`).join('')}</select><button>검색</button></form>
     <section class="sec"><h3>하이웍스에서 옮겨 온 문서 ${t.total.toLocaleString('ko-KR')}건</h3>${t.rows.map(d => `<button class="doc" data-old="${d.id}"><strong>${esc(d.title)}</strong><span class="r">${d.amount ? won(d.amount) : ''}</span><small>${esc([d.form, d.drafter, d.drafted, d.doc_no].filter(Boolean).join(', '))}</small><span class="st r">${esc(d.status || '')}</span></button>`).join('') || `<p class="none">${t.years.length ? '찾는 문서가 없습니다.' : '아직 옮겨 온 문서가 없거나, 볼 수 있는 문서가 없습니다.'}</p>`}
-    ${last ? `<div class="act"><button data-oldpage="${O.page - 1}" ${O.page ? '' : 'disabled'}>이전</button><span style="align-self:center">${O.page + 1} / ${last + 1}</span><button data-oldpage="${O.page + 1}" ${O.page < last ? '' : 'disabled'}>다음</button></div>` : ''}</section><p class="sub" style="padding-top:18px">본인이 기안했거나 결재·참조한 문서만 보입니다. 경영지원과 관리자는 전부 봅니다.</p>`;
+    ${last ? `<div class="act"><button data-oldpage="${O.page - 1}" ${O.page ? '' : 'disabled'}>이전</button><span style="align-self:center">${O.page + 1} / ${last + 1}</span><button data-oldpage="${O.page + 1}" ${O.page < last ? '' : 'disabled'}>다음</button></div>` : ''}</section><p class="sub" style="padding-top:18px">${me().see_old || me().role !== 'staff' ? '과거 품의를 전부 보고 있습니다.' : '본인이 기안했거나 결재·참조한 문서와, 나중에 참조로 더해진 문서만 보입니다.'}</p>`;
   },
   set() {
     const adm = me().role === 'admin';
@@ -146,7 +168,8 @@ const V = {
     <section class="sec"><h3>직원 ${D.members.length}명</h3>${D.members.map(m => { const u = leaveUse(m.email); return `<button class="doc" data-member="${esc(m.email)}"><strong>${esc(m.name)}</strong><span class="r">연차 ${u.total ?? '미등록'}</span><small>${esc(CO(m.company))}, ${esc(m.dept)}, ${esc(m.email)}</small><span class="st r">${m.active ? { staff: '직원', support: '경영지원', admin: '관리자' }[m.role] : '사용 중지'}</span></button>`; }).join('')}<br><button data-member="">직원 추가</button></section>` : ''}
     <section class="sec"><h3>귀속 프로젝트·브랜드 ${D.projects.length}개</h3>${D.projects.map(x => `<div class="pay"><span><strong>${esc(x.name)}</strong><small>${esc(CO(x.company))}, ${esc(x.kind)}</small></span><span class="st ${x.active ? 'on' : ''}">${x.active ? '사용' : '사용 중지'}</span><button data-pj="${x.id}" data-on="${x.active ? '' : '1'}">${x.active ? '사용 중지' : '다시 사용'}</button></div>`).join('') || '<p class="none">아직 없습니다. 기안할 때 더할 수 있습니다.</p>'}<p class="sub" style="padding-top:12px">사용을 중지해도 이미 올린 문서의 귀속은 그대로 남습니다. 이름은 바꿀 수 없으니, 잘못 만든 것은 중지하고 새로 만듭니다.</p></section>
     <section class="sec"><h3>기록 점검</h3><p style="padding:14px 0">올린 문서의 내용과 이력이 올린 때와 같은지 전부 다시 계산해 봅니다.</p><button data-audit>지금 점검</button>${aud ? `<p style="padding-top:14px" class="${aud.bad_docs.length || aud.bad_rows || aud.gaps ? 'err' : ''}">${aud.bad_docs.length || aud.bad_rows || aud.gaps ? `이상이 있습니다. 내용이 달라진 문서 ${aud.bad_docs.length}건${aud.bad_docs.length ? ' (' + esc(aud.bad_docs.join(', ')) + ')' : ''}, 달라진 이력 ${aud.bad_rows}줄, 빠진 이력 ${aud.gaps}줄.` : `문서 ${aud.docs}건, 이력 ${aud.rows}줄이 모두 올린 때와 같습니다.`}${aud.head ? `<br><small>마지막 이력의 지문 ${esc(aud.head)}</small>` : ''}</p>` : ''}</section>
-    ${adm ? `<section class="sec"><h3>지난 문서 옮겨 넣기</h3><p style="padding:14px 0">하이웍스 백업을 변환한 파일(old_docs.json)을 올립니다. 이미 있는 문서번호는 건너뛰고, 넣은 뒤에는 고치거나 지울 수 없습니다.</p><input id="oldfile" type="file" accept=".json,application/json" aria-label="지난 문서 파일"></section>` : ''}
+    ${adm ? `<section class="sec"><h3>과거 품의 전체 열람</h3><p style="padding:14px 0">누른 사람은 하이웍스에서 옮겨 온 과거 품의와 첨부를 전부 봅니다. 경영지원과 관리자는 늘 전부 봅니다. 그 밖의 직원은 본인이 기안했거나 결재·참조한 것만 봅니다.</p><div class="kinds">${D.members.filter(m => m.active && m.role === 'staff').map(m => `<button data-seeold="${esc(m.email)}" aria-pressed="${m.see_old}">${esc(m.name)}</button>`).join('')}</div></section>
+    <section class="sec"><h3>지난 문서 옮겨 넣기</h3><p style="padding:14px 0">하이웍스 백업을 변환한 파일(old_docs.json)을 올립니다. 이미 있는 문서번호는 건너뛰고, 넣은 뒤에는 고치거나 지울 수 없습니다.</p><input id="oldfile" type="file" accept=".json,application/json" aria-label="지난 문서 파일"></section>` : ''}
     ${adm ? `<section class="sec"><h3>재무 시트 연결</h3><p style="padding:14px 0">재무 시트의 스크립트가 결재가 끝난 이체 건을 읽어 갈 때 쓰는 열쇠입니다. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p><button data-feedkey>열쇠 새로 만들기</button>${feedKey ? `<div class="act"><input readonly aria-label="새 열쇠" value="${esc(feedKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다. 재무 시트 스크립트 속성에만 넣고, 문서나 메일에는 적지 마십시오.</p>` : ''}</section>
     <section class="sec"><h3>드라이브 보관</h3><p style="padding:14px 0">매일 사본을 만들고 첨부를 드라이브로 옮기는 스크립트가 쓰는 열쇠입니다. 모든 결재 내용을 읽을 수 있으니 스크립트 속성에만 넣으십시오. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p><button data-backkey>보관 열쇠 새로 만들기</button>${backKey ? `<div class="act"><input readonly aria-label="새 보관 열쇠" value="${esc(backKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다.</p>` : ''}</section>` : ''}`;
   },
@@ -159,7 +182,7 @@ const V = {
     const d = D.docs.find(x => x.id === open), agree = turn(d)?.role === '합의', fx = fixedBy(d), src = d.amends && D.docs.find(x => x.id === d.amends), r = [['문서번호', d.doc_no], ['회사', CO(d.company)], ['기안', M(d.drafter).name + ', ' + kst(d.created_at) + (d.entered_by ? ` (${M(d.entered_by).name} 대신 넣음)` : '')]];
     const canRecall = (d.drafter === D.me && (d.status === '진행' || (d.kind === 'leave' && d.status === '완료'))) || (d.kind === 'leave' && staff() && ['진행', '완료'].includes(d.status));
     if (d.project) r.push(['귀속', d.project]);
-    if (d.ccs.length) r.push(['참조', d.ccs.map(e => M(e).name).join(', ')]);
+    if (ccs(d).length) r.push(['참조', ccs(d).map(e => M(e).name).join(', ')]);
     if (d.payments.length) r.push(['금액', won(total(d))], ['계정과목', d.account], ['결제 방법', d.pay_method]);
     if (d.kind === 'leave') { r.push(['날짜', d.leave_days.map(l => `${l.day} ${l.kind}${Number(l.hours) < 8 ? ' ' + Number(l.hours) + '시간' : ''}`).join(', ')]); const u = leaveUse(d.drafter); if (u.total !== null) r.push(['남은 연차', (u.total - u.used) + '일' + (u.used > u.total ? ' (초과)' : '')]); }
     for (const [l, k] of [['목적', 'goal'], ['내용', 'body'], ['특이사항', 'note']]) if (d[k]) r.push([l, d[k]]);
@@ -171,6 +194,7 @@ const V = {
     ${d.files.length ? `<section class="sec"><h3>첨부</h3>${d.files.map(f => `<p style="padding:8px 0"><button data-file="${esc(f.path)}">${esc(f.name)}</button></p>`).join('')}</section>` : ''}
     <div class="act"><input id="memo" aria-label="의견" placeholder="${mine(d) ? `의견 (${agree ? '반대' : '반려'}할 때는 필수)` : '의견'}">${mine(d) ? `<button data-no>${agree ? '반대' : '반려'}</button><button class="go" data-ok>${agree ? '동의' : '승인'}</button>` : '<button data-comment>의견 남기기</button>'}</div>
     <div class="act">${canRecall ? `<button data-recall>${d.kind === 'leave' ? '휴가 회수' : '기안 회수'}${d.drafter === D.me ? '' : ' (위 칸에 사유)'}</button>` : ''}${d.drafter === D.me && d.kind !== 'leave' ? '<button data-copy>복사해서 새로 기안</button>' : ''}${d.drafter === D.me && d.kind !== 'leave' && d.status === '완료' && !fx ? '<button data-amend>정정 기안</button>' : ''}${d.seal ? '<button data-check>올린 때와 같은지 확인</button>' : ''}</div>
+    ${ccForm(false, d, [d.drafter, ...d.approvers.map(a => a.email), ...d.ccs], d.drafter === D.me)}
     <section class="sec"><h3>이력과 의견</h3>${d.history.map(h => `<p style="padding:10px 4px;border-bottom:1px solid var(--line);white-space:pre-wrap">${kst(h.at)} ${esc(M(h.actor).name)} ${esc(h.action)}${h.note ? ': ' + esc(h.note) : ''}</p>`).join('')}</section>`;
   }
 };
@@ -260,6 +284,11 @@ document.addEventListener('click', async e => {
     say(r.ok && r.history && !bad.length ? `올린 때와 같습니다. 문서 내용, 이력, 첨부 ${d.files.length - far}개를 다시 계산해 확인했습니다.${far ? ` 드라이브로 옮긴 첨부 ${far}개는 매일 보관 작업이 확인합니다.` : ''}` : '올린 때와 다릅니다: ' + [!r.ok && '문서 내용', !r.history && '이력', ...bad].filter(Boolean).join(', ') + '. 관리자에게 알려 주십시오.'); } catch (x) { say(x.message); } })();
   if ('audit' in s) return run(async () => { aud = await rpc('audit', {}); });
   if ('feedkey' in s) return run(async () => { feedKey = await rpc('new_feed_key', {}); }, '새 열쇠를 만들었습니다.');
+  if ('addcc' in s || s.rmcc) {
+    const old = tab === 'old', id = old ? O.doc.id : open, who = $('ccwho')?.value; if ('addcc' in s && !who) return say('참조할 사람을 골라 주십시오.');
+    return run(async () => { await ('addcc' in s ? rpc('add_cc', { p_old: old, p_id: id, p_email: who }) : rpc('remove_cc', { p_cc: +s.rmcc })); if (old) O.doc = await rpc('old_doc', { p_id: id }); }, 'addcc' in s ? `${M(who).name}님이 이제 이 문서를 볼 수 있습니다.` : '참조를 뺐습니다.');
+  }
+  if (s.seeold) { const m = M(s.seeold); return run(() => rpc('set_see_old', { p_email: s.seeold, p_on: !m.see_old }), `${m.name}: 과거 품의 ${m.see_old ? '전체 열람을 껐습니다.' : '전체를 볼 수 있습니다.'}`); }
   if ('backkey' in s) return run(async () => { backKey = await rpc('new_backup_key', {}); }, '새 열쇠를 만들었습니다.');
   if ('addproject' in s) return run(async () => { F.project = String(await rpc('add_project', { p_company: co(), p_kind: F.pkind || '프로젝트', p_name: F.pname || '' })); delete F.pname; }, '귀속 목록에 더했습니다.');
   if (s.pj) return run(() => rpc('set_project_active', { p_id: +s.pj, p_active: !!s.on }), '바꿨습니다.');
@@ -275,7 +304,8 @@ document.addEventListener('click', async e => {
   if (s.load) { const l = D.lines[+s.load], ok = usable(l.line); F.line = ok.length ? ok : undefined; say(ok.length < l.line.length ? '사용이 중지된 사람을 빼고 불러왔습니다.' : `「${l.name}」 결재선을 불러왔습니다.`); return draw(); }
   if (s.addstep) { F.line = order([...lineNow(), { email: '', role: s.addstep }]); return draw(); }
   if (s.paid) { if (armed !== s.paid) { armed = s.paid; return draw(); } armed = ''; return run(() => rpc('mark_paid', { p_payment: +s.paid }), '이체 완료로 표시했습니다.'); }
-  if (s.file) { const g = await onDrive(d.files.find(f => f.path === s.file)); if (g?.moved_at) return location.assign('https://drive.google.com/file/d/' + g.drive_id + '/view'); const { data, error } = await db.storage.from('files').createSignedUrl(s.file, 120); return error ? say('파일을 열지 못했습니다.') : location.assign(data.signedUrl); }
+  if (s.oldfile) return fromDrive(O.doc.files[+s.oldfile].name, { p_old: true, p_id: O.doc.id, p_idx: +s.oldfile });
+  if (s.file) { const g = await onDrive(d.files.find(f => f.path === s.file)); if (g?.moved_at) return fromDrive(d.files.find(f => f.path === s.file).name, { p_old: false, p_id: d.files.find(f => f.path === s.file).id }); const { data, error } = await db.storage.from('files').createSignedUrl(s.file, 120); return error ? say('파일을 열지 못했습니다.') : location.assign(data.signedUrl); }
   if (s.tab) { tab = s.tab; open = null; errs = []; feedKey = backKey = ''; armed = ''; if (tab === 'box') { try { await load(); } catch (x) { say(x.message); } } }
   else if (s.open) open = +s.open; else if ('back' in s) open = null;
   else if (s.kind) { kind = s.kind; errs = []; delete F.line; delete F.how; }
