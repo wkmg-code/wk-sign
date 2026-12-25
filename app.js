@@ -32,7 +32,7 @@ const findForm = year => `<form class="act" id="oldfind" role="search"><input id
 const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '지금'}` : '', f.people.length ? '기안자 ' + f.people.join(', ') : '', f.company ? '회사 ' + f.company : '', f.kinds.length ? '종류 ' + f.kinds.join(', ') : '', f.min || f.max ? `금액 ${f.min ? won(f.min) + ' 이상' : ''}${f.min && f.max ? ' ' : ''}${f.max ? won(f.max) + ' 이하' : ''}` : '', f.status ? '상태 ' + f.status : '', ...f.words.map(g => '낱말 ' + g.join(' 또는 '))].filter(Boolean).join(' / ') || '';
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 // 게시할 때마다 버전과 날짜를 올린다. 푸터에 보인다.
-const VER = ['0.31', '2026-12-25'];
+const VER = ['0.32', '2026-12-25'];
 $('foot').textContent = `WK마케팅그룹  |  WK Sign 버전 ${VER[0]} (${VER[1]})`;
 const C = window.WK_CONFIG || {};
 // 새 버전이 게시되면 스스로 새 화면으로 바꾼다. 기안을 쓰는 중이면 바꾸지 않고 알리기만 한다. index.html의 ?v= 숫자가 기준이다.
@@ -244,9 +244,9 @@ const admTop = h => inAdm() ? `<div class="top"><h2>관리자</h2></div><div cla
 
 // 품의·출금 대조: 통장 출금은 자금 시트의 통장 탭을 누른 사람의 구글 권한으로 읽기만 한다. 짝짓기는 match.js가 한다.
 const SHEET = '1nT1I49Sp2o1uUA9MBnRTc3V5j85x0vuKxtkzT2be_pE', BANK = { WK9743: ['신한 9743', 'WK'], WK9736: ['신한 9736', 'WK'], PP6341: ['신한 6341', 'PP'], PP4210: ['신한 4210', 'PP'], DX8977: ['신한 8977', 'DX'], DX9004: ['신한 9004', 'DX'] };
-const BST = { check: '확인 필요', none: '출금만 있음', open: '품의만 있음', only: '통장 탭에 없음', ok: '일치', skip: '대조 제외', plan: '예정' }; let B = { r: null, dir: 'out', st: 'check', m: '', c: '', id: 0, n: 100, qa: [], q: '', wait: false, fix: '' };
+const BST = { check: '확인 필요', none: '출금만 있음', open: '품의만 있음', only: '통장 탭에 없음', ok: '일치', skip: '대조 제외', plan: '예정' }; let B = { r: null, dir: 'out', st: 'check', m: '', c: '', id: 0, n: 100, qa: [], q: '', wait: false, fix: '', memo: '', hs: '' };
 const IST = { due: '덜 들어옴', got: '다 들어옴', free: '입금만 있음', iskip: '대조 제외', plan: '예정' };
-const bankLoad = async () => { const [x, y, s] = await Promise.all([rpc('bank_recon', {}), rpc('bank_in', {}), rpc('bank_sheet', {})]), t = await rpc('bank_docs', { p: [...new Set(s.flatMap(z => Sheet.nos(z.payee + ' ' + z.detail)))] }); B.r = { ...Match(x, s, t), in: MatchIn(y, s), from: x.from, last: x.last, sheet: s.length }; };
+const bankLoad = async () => { const [x, y, s, h] = await Promise.all([rpc('bank_recon', {}), rpc('bank_in', {}), rpc('bank_sheet', {}), rpc('bank_history', {})]), t = await rpc('bank_docs', { p: [...new Set(s.flatMap(z => Sheet.nos(z.payee + ' ' + z.detail)))] }); B.r = { ...Match(x, s, t), in: MatchIn(y, s), from: x.from, last: x.last, sheet: s.length, log: h }; };
 async function bankAsk(q) {
   if (B.wait) return; q = q.trim(); if (q.length < 2) return say('물어볼 내용을 적어 주십시오.'); B.q = ''; B.wait = true; const x = { q }; B.qa.push(x); draw();
   const { data, error } = await db.functions.invoke('askbank', { body: { q, history: B.qa.slice(0, -1).filter(y => y.a).slice(-3).map(({ q, a }) => ({ q, a })) } }).catch(e => ({ error: e }));
@@ -264,12 +264,25 @@ async function bankSheet() {
   const v = j.valueRanges.map(x => x.values || []), n = await rpc('bank_put', { p: bankRows(v) }); await bankLoad(); const raw = rawRows(v[Object.keys(BANK).length], B.r.from); if (raw.length) { await rpc('sheet_put', { p: raw }); await bankLoad(); } say(n ? `새 입출금 ${n}건을 가져왔습니다.` : '새로 생긴 입출금이 없습니다.');
 }
 const bankDoc = c => `<button class="lk" ${c.src === 'old' ? `data-bold="${c.id}"` : `data-open="${c.id}"`} ${c.id ? '' : 'disabled'}>${esc(c.doc_no)} ${esc(c.title)}</button>`;
+// 조치 기록: 데이터베이스가 남긴 줄을 말로 옮긴다. 고치거나 지울 수 없다.
+const logWas = w => !w ? '' : w.doc_no ? w.doc_no : `품의 없음${w.note ? `(${w.note})` : ''}`;
+const logWho = x => x.by ? M(x.by)?.name || x.by : '시스템';
+const logDo = x => { const io = x.bank?.dir === 'in' ? '입금' : '출금', w = x.was; return {
+  link: () => `${x.doc_no}의 ${io}으로 정함${w && w.doc_no !== x.doc_no ? `. 이전: ${logWas(w)}` : ''}`, none: () => `품의 없는 ${io}으로 정함${w?.doc_no ? `. 이전: ${logWas(w)}` : ''}`, undo: () => `정한 것을 되돌림. 이전: ${logWas(w)}`,
+  flow: () => w && w.dir !== x.dir || !x.due ? (x.dir === 'in' ? '받을 돈으로 옮김' : '나간 돈으로 옮김') : `받을 금액을 ${w?.due ? won(w.due) + '에서 ' : ''}${won(x.due)}으로 고침`, note: () => '메모', read: () => `통장 내역 ${x.n}건을 새로 가져옴` }[x.act](); };
+const logLine = x => `<li><span>${esc(logDo(x))}${x.note ? `<br>${x.act === 'none' ? '사유: ' : x.act === 'link' ? '확인한 내용: ' : ''}${esc(x.note)}` : ''}<br><small>${esc(x.at)} ${esc(logWho(x))}</small></span></li>`;
+function logBox(key, l, can = staff()) {
+  if (can && B.memo === key) return `<div class="act"><input id="bmemo" aria-label="메모" placeholder="확인한 내용 (예: 12월 24일 거래처와 통화, 재발행 요청)" maxlength="300"><button data-bmemosave="${esc(key)}">남기기</button><button data-bmemo="">닫기</button></div>`;
+  return l.length || can ? `<div class="bl">${l.length ? `<details ${B.hs === key ? 'open' : ''}><summary>조치 기록 ${l.length}건</summary><ul class="bi">${l.map(logLine).join('')}</ul></details>` : ''}${can ? `<button class="lk" data-bmemo="${esc(key)}">메모 남기기</button>` : ''}</div>` : '';
+}
+const rowLog = b => b.only ? '' : logBox('b' + b.id, B.r.log.filter(x => x.bank_id === +b.id)), docLog = d => logBox('d' + d.doc_no, B.r.log.filter(x => x.doc_no === d.doc_no || x.was?.doc_no === d.doc_no));
+const actRow = x => { const b = x.bank, r = b && [...B.r.rows, ...B.r.in.rows].find(y => +y.id === x.bank_id); return `<div class="bk"><div class="bh"><span><strong>${esc(logDo(x))}</strong><small>${esc(x.at)} ${esc(logWho(x))}</small>${x.note ? `<small class="dt">${x.act === 'none' ? '사유: ' : x.act === 'link' ? '확인한 내용: ' : ''}${esc(x.note)}</small>` : ''}${b ? `<small class="dt">${esc(b.at)} ${b.dir === 'in' ? '입금' : '출금'} ${esc(r?.who || b.memo || '내용 없음')}, ${esc(CO(b.company))} ${esc(b.account)}</small>` : ''}</span>${b ? `<b>${won(b.amount)}</b>` : ''}</div>${x.doc ? `<p>${bankDoc({ ...x.doc, doc_no: x.doc_no })}</p>` : ''}</div>`; };
 function bankRow(b) {
   const on = B.id === b.id, near = b.cands.slice(0, 4);
   return `<div class="bk"><div class="bh"><span><strong>${esc(b.who || b.memo || '내용 없음')}</strong><small>${esc(b.at.slice(0, 10))} ${esc(CO(b.company))} ${esc(b.account)}${b.who && b.memo && b.who !== b.memo ? `, 통장 표시 「${esc(b.memo)}」` : ''}</small>${b.detail ? `<small class="dt">${esc(b.detail)}</small>` : ''}</span><b>${won(b.amount)}</b></div>${b.note ? `<p class="${b.state === 'check' ? 'st on' : 'st'}">${esc(b.note)}</p>` : ''}${b.doc ? (b.docs || [b.doc]).map(c => `<p>${bankDoc(c)}</p>`).join('') : ''}
     ${!staff() || b.only ? '' : on ? `<div class="bf">${near.map(c => `<div class="bc"><span>${bankDoc(c)}<small>${esc(c.drafted)} ${esc(c.drafter)}, ${esc(c.status)}</small></span><button data-bdoc="${esc(c.doc_no)}">이 문서의 출금</button></div>`).join('') || '<p class="sub">금액이 같은 문서를 찾지 못했습니다. 여러 품의를 합쳐 보냈거나 외화로 보낸 건일 수 있습니다.</p>'}
       <div class="act"><input id="bno" aria-label="문서번호" placeholder="다른 문서번호"><button data-bno>이 번호로 정하기</button></div><div class="act"><input id="bwhy" aria-label="품의가 없는 사유" placeholder="품의가 없는 사유 (예: 자동이체, 세금)" maxlength="100"><button data-bwhy>품의 없는 출금</button></div><button data-bsel="0">닫기</button></div>`
-      : `<div class="ba">${b.fixed ? `<span class="st">${esc(M(b.link.by).name)} 확인</span><button data-bundo="${b.id}">되돌리기</button>` : `${b.state === 'check' && b.doc ? `<button data-byes="${b.id}">확인함</button>` : ''}<button data-bsel="${b.id}">${b.state === 'ok' || b.state === 'skip' ? '고치기' : '정하기'}</button>`}</div>`}</div>`;
+      : `<div class="ba">${b.fixed ? `<span class="st">${esc(M(b.link.by).name)} 확인</span><button data-bundo="${b.id}">되돌리기</button>` : `${b.state === 'check' && b.doc ? `<button data-byes="${b.id}">확인함</button>` : ''}<button data-bsel="${b.id}">${b.state === 'ok' || b.state === 'skip' ? '고치기' : '정하기'}</button>`}</div>`}${rowLog(b)}</div>`;
 }
 // 받을 돈: 수금 문서 한 건과 입금 한 건
 const inLine = b => `<li><span>${esc(b.at.slice(0, 10))} ${esc(b.who || b.memo)}${b.detail ? `<br><small>${esc(b.detail)}</small>` : ''}</span><b>${won(b.amount)}</b>${staff() && b.fixed ? `<button data-bundo="${b.id}">되돌리기</button>` : ''}</li>`;
@@ -278,14 +291,14 @@ function inDoc(d) {
   return `<div class="bk"><div class="bh"><span>${bankDoc(d)}<small>${esc(d.drafted)} 기안, ${esc(d.drafter)}, ${esc(CO(d.company))}, ${esc(d.status)}</small></span><b>${d.total ? won(d.total) : '금액 확인'}</b></div>
     <p class="${left > 0 || !d.total ? 'st on' : 'st'}">${!d.total ? '문서에서 받을 금액을 읽지 못했습니다.' : left > 0 ? `${won(d.paid)} 들어옴, ${won(left)} 남음` : left < 0 ? `받을 금액보다 ${won(-left)} 더 들어옴` : '받을 금액이 모두 들어옴'}${d.items.length > 1 ? ` (받을 금액: ${d.items.map(won).join(' + ')})` : ''}</p>
     ${d.got.length ? `<ul class="bi">${d.got.map(inLine).join('')}</ul>` : ''}${staff() && left > 0 && d.near.length ? `<p class="sub">이 문서의 입금일 수 있습니다.</p>${d.near.filter(b => !b.only).slice(0, 5).map(b => `<div class="bc"><span>${esc(b.at.slice(0, 10))} ${esc(b.memo)}<small>${won(b.amount)}</small></span><button data-bget="${b.id}" data-no="${esc(d.doc_no)}">이 문서의 입금</button></div>`).join('')}` : ''}
-    ${!staff() ? '' : B.fix === d.doc_no ? `<div class="act"><input id="bdue" inputmode="numeric" aria-label="받을 금액" placeholder="받을 금액(부가세 포함)" value="${d.total ? Number(d.total).toLocaleString('ko-KR') : ''}"><button data-bduesave="${esc(d.doc_no)}">저장</button><button data-bfix="">닫기</button></div>` : `<div class="ba"><button data-bfix="${esc(d.doc_no)}">받을 금액 고치기</button><button data-bflow="out" data-no="${esc(d.doc_no)}">나간 돈으로 옮기기</button></div>`}</div>`;
+    ${!staff() ? '' : B.fix === d.doc_no ? `<div class="act"><input id="bdue" inputmode="numeric" aria-label="받을 금액" placeholder="받을 금액(부가세 포함)" value="${d.total ? Number(d.total).toLocaleString('ko-KR') : ''}"><button data-bduesave="${esc(d.doc_no)}">저장</button><button data-bfix="">닫기</button></div>` : `<div class="ba"><button data-bfix="${esc(d.doc_no)}">받을 금액 고치기</button><button data-bflow="out" data-no="${esc(d.doc_no)}">나간 돈으로 옮기기</button></div>`}${docLog(d)}</div>`;
 }
 const planRow = b => `<div class="bk"><div class="bh"><span><strong>${esc(b.who || b.detail)}</strong><small>${esc(b.day)} ${esc(CO(b.company))} ${esc(b.account)}</small>${b.detail && b.detail !== b.who ? `<small class="dt">${esc(b.detail)}</small>` : ''}</span><b>${won(b.amount)}</b></div>${b.doc ? `<p>${bankDoc(b.doc)}</p>` : ''}</div>`;
 function inRow(b) {
   const l = B.r.in.docs.filter(d => d.company === b.company && d.state === 'due').slice(0, 4);
   return `<div class="bk"><div class="bh"><span><strong>${esc(b.who || b.memo || '내용 없음')}</strong><small>${esc(b.at.slice(0, 10))} ${esc(CO(b.company))} ${esc(b.account)}${b.who && b.memo && b.who !== b.memo ? `, 통장 표시 「${esc(b.memo)}」` : ''}</small>${b.detail ? `<small class="dt">${esc(b.detail)}</small>` : ''}</span><b>${won(b.amount)}</b></div>${b.note ? `<p class="st">${esc(b.note)}</p>` : ''}
     ${!staff() || b.only ? '' : B.id === b.id ? `<div class="bf">${l.map(c => `<div class="bc"><span>${bankDoc(c)}<small>${won(c.total)} 가운데 ${won(c.total - c.paid)} 남음</small></span><button data-bdoc="${esc(c.doc_no)}">이 문서의 입금</button></div>`).join('')}<div class="act"><input id="bno" aria-label="문서번호" placeholder="수금 품의 문서번호"><button data-bno>이 번호로 정하기</button></div><div class="act"><input id="bwhy" aria-label="수금 품의가 없는 사유" placeholder="수금 품의가 없는 사유 (예: 도매 판매 대금)" maxlength="100"><button data-bwhy>품의 없는 입금</button></div><button data-bsel="0">닫기</button></div>`
-      : `<div class="ba">${b.fixed ? `<span class="st">${esc(M(b.link.by).name)} 확인</span><button data-bundo="${b.id}">되돌리기</button>` : `<button data-bsel="${b.id}">정하기</button>`}</div>`}</div>`;
+      : `<div class="ba">${b.fixed ? `<span class="st">${esc(M(b.link.by).name)} 확인</span><button data-bundo="${b.id}">되돌리기</button>` : `<button data-bsel="${b.id}">정하기</button>`}</div>`}${rowLog(b)}</div>`;
 }
 // 대조 자료에 대해 묻는 창. 계산은 서버가 하고 AI는 필요한 줄만 받아 답한다.
 const EX = ['받을 돈 가운데 품의 조건과 다르게 들어온 것은?', '결재 전에 나간 돈은 무엇이고 누구에게 확인해야 하나?', '두 번 나간 것으로 의심되는 출금은?', '아직 덜 들어온 계약 대금은 얼마인가?', '이번 달 품의 없이 나간 돈을 거래처별로 정리해 줘'];
@@ -309,12 +322,16 @@ const V = {
     const ms = [...new Set(all.map(mo))].filter(Boolean).sort().reverse(), sel = all.filter(x => (!B.m || mo(x) === B.m) && (!B.c || x.company === B.c)), l = B.st === 'plan' ? sel.filter(x => x.state === 'plan') : sel.filter(x => x.state === B.st).reverse(), left = l.reduce((t, x) => t + (x.isDoc ? Math.max(0, x.total - x.paid) : 0), 0);
     const why = { check: '금액이 같은 품의는 있으나 결재 전에 나갔거나, 두 번 나갔거나, 거래처가 다른 출금입니다.', none: '통장에서 나갔는데 금액이 같은 품의를 찾지 못했습니다. 여러 품의를 합쳐 보낸 경우와 외화 송금도 여기에 나옵니다.', open: '결재는 끝났는데 금액이 같은 출금을 찾지 못했습니다. 카드로 냈거나, 다른 건과 합쳐 보냈거나, 아직 보내지 않은 품의입니다.', only: '경영지원이 적은 내역(RawData)에는 있으나 자금 시트의 통장 탭에는 없는 출금입니다. 통장 탭에 빠진 날이 있는지 확인이 필요합니다.', ok: '금액과 거래처가 맞거나, 금액이 같은 문서가 하나뿐인 출금입니다.', skip: '회사 계좌 사이의 이동과 급여, 세금처럼 품의 없이 나가는 출금, 품의가 없다고 정한 출금입니다.',
       due: '우리가 돈을 받는 계약 가운데 받을 금액이 아직 다 들어오지 않은 문서입니다.', got: '받을 금액이 모두 들어온 문서입니다. 부가세를 따로 보낸 것처럼 나누어 들어온 입금도 합쳐서 봅니다.', free: '수금 품의를 찾지 못한 입금입니다. 품의 없이 받은 대금이나 도매 거래처의 입금이 여기에 나옵니다.', iskip: '회사 계좌 사이의 이동, 쇼핑몰과 결제사의 정산, 이자, 수금 품의가 없다고 정한 입금입니다.', plan: `자금 시트에 적힌, 통장 내역이 끝난 날 뒤의 ${inn ? '입금' : '출금'} 예정입니다. 아직 확정된 금액이 아닙니다.` }[B.st];
-    return `${head}${askBox()}<div class="kinds" role="group" aria-label="돈의 방향" style="margin-top:28px"><button data-bdir="out" aria-pressed="${!inn}">나간 돈</button><button data-bdir="in" aria-pressed="${inn}">받을 돈</button></div>
+    const dirs = `<div class="kinds" role="group" aria-label="돈의 방향" style="margin-top:28px"><button data-bdir="out" aria-pressed="${B.dir === 'out'}">나간 돈</button><button data-bdir="in" aria-pressed="${inn}">받을 돈</button><button data-bdir="log" aria-pressed="${B.dir === 'log'}">조치 기록 ${B.r.log.length}</button></div>`;
+    if (B.dir === 'log') { const lm = [...new Set(B.r.log.map(x => x.at.slice(0, 7)))], g = B.r.log.filter(x => (!B.m || x.at.startsWith(B.m))); return `${head}${askBox()}${dirs}
+    <div class="act" style="margin-top:14px"><select id="bm" aria-label="달"><option value="">전체 기간</option>${lm.map(m => `<option value="${m}" ${B.m === m ? 'selected' : ''}>${+m.slice(0, 4)}년 ${+m.slice(5)}월</option>`).join('')}</select></div>
+    <section class="sec"><h3>조치 기록 ${g.length}건</h3><p class="sub" style="padding:12px 0 4px">누가 언제 무엇을 정하고, 되돌리고, 확인했는지 최신순으로 남습니다. 고치거나 지울 수 없습니다. 규칙에 따라 저절로 맞춰진 결과는 여기에 남지 않습니다.</p>${g.slice(0, B.n).map(actRow).join('') || '<p class="none">아직 조치한 기록이 없습니다.</p>'}${g.length > B.n ? `<div class="act"><button data-bmore>${g.length - B.n}건 더 보기</button></div>` : ''}</section>`; }
+    return `${head}${askBox()}${dirs}
     <div class="act" style="margin-top:14px"><select id="bm" aria-label="달"><option value="">전체 기간</option>${ms.map(m => `<option value="${m}" ${B.m === m ? 'selected' : ''}>${+m.slice(0, 4)}년 ${+m.slice(5)}월</option>`).join('')}</select><select id="bc" aria-label="회사"><option value="">세 회사</option>${D.companies.map(c => `<option value="${c.code}" ${B.c === c.code ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>${staff() ? '<button data-bload>통장 내역 새로 읽기</button>' : ''}</div>
     <p class="sub" style="margin:0 0 20px">${B.r.last ? `자금 시트에 있는 ${esc(B.r.from)}부터 ${esc(B.r.last.slice(0, 10))}까지의 통장 내역에 ${B.r.sheet ? '경영지원이 적은 거래처와 내역, 품의번호를 붙였습니다.' : '품의를 맞췄습니다.'}` : '아직 가져온 통장 내역이 없습니다.'} 자금 시트는 읽기만 합니다.${staff() ? '' : ' 급여 이체는 나오지 않습니다.'}</p>
     <div class="kinds" role="group" aria-label="대조 결과">${Object.entries(S).map(([k, n]) => `<button data-bst="${k}" aria-pressed="${k === B.st}">${n} ${sel.filter(x => x.state === k).length}</button>`).join('')}</div>
     <section class="sec"><h3>${S[B.st]} ${l.length}건, ${won(sum(l))}${B.st === 'due' && l.length ? ` 가운데 ${won(left)} 남음` : ''}</h3><p class="sub" style="padding:12px 0 4px">${why}</p>
-    ${l.slice(0, B.n).map(x => x.state === 'plan' ? planRow(x) : x.isDoc ? inDoc(x) : inn ? inRow(x) : B.st === 'open' ? `<div class="bk"><div class="bh"><span>${bankDoc(x)}<small>${esc(x.drafted)} 기안, ${esc(x.completed)} 결재 완료, ${esc(x.drafter)}, ${esc(CO(x.company))}</small></span><b>${won(x.amount)}</b></div>${x.note ? `<p class="st">${esc(x.note)}</p>` : ''}${staff() ? `<div class="ba"><button data-bflow="in" data-no="${esc(x.doc_no)}">받을 돈으로 옮기기</button></div>` : ''}</div>` : bankRow(x)).join('') || '<p class="none">해당 건이 없습니다.</p>'}${l.length > B.n ? `<div class="act"><button data-bmore>${l.length - B.n}건 더 보기</button></div>` : ''}</section>`;
+    ${l.slice(0, B.n).map(x => x.state === 'plan' ? planRow(x) : x.isDoc ? inDoc(x) : inn ? inRow(x) : B.st === 'open' ? `<div class="bk"><div class="bh"><span>${bankDoc(x)}<small>${esc(x.drafted)} 기안, ${esc(x.completed)} 결재 완료, ${esc(x.drafter)}, ${esc(CO(x.company))}</small></span><b>${won(x.amount)}</b></div>${x.note ? `<p class="st">${esc(x.note)}</p>` : ''}${staff() ? `<div class="ba"><button data-bflow="in" data-no="${esc(x.doc_no)}">받을 돈으로 옮기기</button></div>` : ''}${docLog(x)}</div>` : bankRow(x)).join('') || '<p class="none">해당 건이 없습니다.</p>'}${l.length > B.n ? `<div class="act"><button data-bmore>${l.length - B.n}건 더 보기</button></div>` : ''}</section>`;
   },
   box() {
     const a = D.docs;
@@ -542,7 +559,7 @@ document.addEventListener('click', async e => {
   if ('oldback' in s) { O.doc = null; if (O.from) { tab = O.from; O.from = ''; } return draw(); }
   if (s.bold) return run(async () => { O.doc = await rpc('old_doc', { p_id: +s.bold }); O.from = 'bank'; tab = 'old'; }).then(() => scrollTo(0, 0));
   if (s.bst) { B.st = s.bst; B.id = 0; B.n = 100; return draw(); }
-  if (s.bdir) { B.dir = s.bdir; B.st = s.bdir === 'in' ? 'due' : 'check'; B.id = 0; B.n = 100; B.m = ''; B.fix = ''; return draw(); }
+  if (s.bdir) { B.dir = s.bdir; B.st = s.bdir === 'in' ? 'due' : 'check'; B.id = 0; B.n = 100; B.m = ''; B.fix = ''; B.memo = ''; return draw(); }
   if (s.bq) return bankAsk(s.bq); if ('bqclear' in s) { B.qa = []; return draw(); } if ('bfix' in s) { B.fix = s.bfix; return draw(); }
   if (s.bget) return run(async () => { await rpc('bank_link', { p_id: +s.bget, p_doc: s.no, p_note: '' }); await bankLoad(); }, '이 문서의 입금으로 정했습니다.');
   if (s.bflow) return run(async () => { await rpc('set_flow', { p_doc: s.no, p_dir: s.bflow, p_due: null }); await bankLoad(); }, s.bflow === 'in' ? '받을 돈으로 옮겼습니다.' : '나간 돈으로 옮겼습니다.');
@@ -550,6 +567,8 @@ document.addEventListener('click', async e => {
   if (s.perm) { const m = M(s.who), on = !m[s.perm]; return run(() => rpc('set_perm', { p_email: s.who, p_key: s.perm, p_on: on }), `${m.name}: ${s.perm === 'bank' ? '품의·출금 대조를' : '귀속 관리를'} ${on ? '열었습니다.' : '닫았습니다.'}`); }
   if ('bmore' in s) { B.n += 100; return draw(); }
   if ('bsel' in s) { B.id = +s.bsel; return draw(); }
+  if ('bmemo' in s) { B.memo = s.bmemo; draw(); return $('bmemo')?.focus(); }
+  if (s.bmemosave) { const k = s.bmemosave, t = $('bmemo').value.trim(); if (!t) return say('메모를 적어 주십시오.'); return run(async () => { await rpc('bank_memo', { p_id: k[0] === 'b' ? +k.slice(1) : null, p_doc: k[0] === 'd' ? k.slice(1) : null, p_text: t }); B.memo = ''; B.hs = k; await bankLoad(); }, '메모를 남겼습니다.'); }
   if ('bload' in s) return run(bankSheet);
   if (s.bundo) return run(async () => { await rpc('bank_unlink', { p_id: +s.bundo }); await bankLoad(); }, '정한 것을 되돌렸습니다.');
   if (s.byes || s.bdoc || 'bno' in s || 'bwhy' in s) { const id = +(s.byes || B.id), x = B.r.rows.find(v => v.id === id), doc = s.byes ? x.doc.doc_no : s.bdoc || ('bno' in s ? $('bno').value.trim() : null), why = 'bwhy' in s ? $('bwhy').value.trim() : s.byes ? x.note : ''; if (doc === '') return say('문서번호를 적어 주십시오.');
