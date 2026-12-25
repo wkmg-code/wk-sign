@@ -5,7 +5,7 @@ const won = n => Number(n).toLocaleString('ko-KR') + '원';
 const kst = t => new Date(t).toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });
 const KIND = { pay: '품의', exp: '지출결의', seal: '인감날인', leave: '휴가' };
 // 하이웍스 회계지원에 등록되어 있던 계정과목 16종 그대로.
-const ACC = ['컨설팅지출', '수수료비용', '복리후생비(야근식대)', '복리후생비(기타식대)', '복리후생비(기타그외)', '여비교통비', '접대비', '회의비', '소모품비', '도서인쇄비', '통신비(우편발송)', '운반비(택배발송)', '차량유지비', '보험료', '교육운영비', '기타'];
+const ACC = ['컨설팅지출', '수수료비용', '복리후생비(야근식대)', '복리후생비(기타식대)', '복리후생비(기타그외)', '여비교통비', '접대비', '회의비', '소모품비', '도서인쇄비', '통신비(우편발송)', '운반비(택배발송)', '차량유지비', '보험료', '교육운영비', '급여', '기타'];
 const LEAVE = { '연차': ['연차', 8], '오전 반차': ['연차', 4], '오후 반차': ['연차', 4], '경조휴가': ['경조휴가', 8], '대체휴무': ['대체휴무', 8] };
 let db, D, tab = 'box', open = null, kind = 'pay', F = {}, errs = [], busy = false, sub = '', q = '', addRole = '결재', whoq = '', armed = '', aud = null, feedKey = '', O = { q: '', year: '', page: 0, data: null, doc: null };
 const oldLoad = async () => { O.data = await rpc('old_search', { p_q: O.q, p_year: O.year ? +O.year : null, p_page: O.page }); };
@@ -66,6 +66,7 @@ const ldays = () => F.ldays || (F.ldays = [{ type: '연차' }]);
 const co = () => F.company || me().company;
 const paying = () => kind === 'exp' || (kind === 'pay' && F.money === '지급 있음');
 const method = () => F.how || (kind === 'exp' ? '개인 선지출' : '계좌이체');
+const salary = () => paying() && F.account === '급여';
 const usable = l => l.filter(x => x.email !== D.me && D.members.some(m => m.email === x.email && m.active));
 const docLine = d => [...d.approvers.map(a => ({ email: a.email, role: a.role })), ...d.ccs.map(email => ({ email, role: '참조' }))];
 function lineNow() {
@@ -107,10 +108,10 @@ const V = {
     <form class="form" id="form" novalidate>${s('company', '회사', D.companies.map(c => [c.code, c.name]), co())}${kind === 'leave' ? '' : i('title', '제목')}${kind === 'pay' ? s('money', '지급 여부', ['선택하세요', '지급 없음', '지급 있음'], F.money) : ''}
     ${kind === 'leave' ? `<div class="full"><b>휴가 날짜</b>${ldays().map((x, j) => `<div class="it"><label for="ld_${j}_day">날짜<input id="ld_${j}_day" type="date" value="${esc(x.day ?? '')}"></label><label for="ld_${j}_type">종류<select id="ld_${j}_type">${Object.keys(LEAVE).map(k => `<option ${x.type === k ? 'selected' : ''}>${k}</option>`).join('')}</select></label>${j ? `<button type="button" data-rmday="${j}">이 날짜 빼기</button>` : ''}</div>`).join('')}<button type="button" data-addday>날짜 추가</button></div>` : ''}
     ${kind === 'leave' ? '' : s('project', `귀속 프로젝트·브랜드${pay ? '' : ' (선택)'}`, [['', '선택하세요'], ['none', '공통 (귀속 없음)'], ...pj.map(x => [String(x.id), x.kind + ' · ' + x.name])], F.project || '') + `<div class="full grp"><small>목록에 없으면 여기서 더합니다. 더한 이름은 ${esc(CO(co()))}의 모든 직원이 고를 수 있습니다.</small><div class="act"><select id="pkind" aria-label="귀속 종류"><option ${F.pkind === '브랜드' ? '' : 'selected'}>프로젝트</option><option ${F.pkind === '브랜드' ? 'selected' : ''}>브랜드</option></select><input id="pname" aria-label="새 프로젝트나 브랜드 이름" placeholder="새 프로젝트나 브랜드 이름" maxlength="60" value="${v('pname')}"><button type="button" data-addproject>목록에 더하기</button></div></div>`}
-    ${pay ? s('account', '계정과목', ['선택하세요', ...ACC], F.account) + s('how', '결제 방법', [kind === 'exp' ? '개인 선지출' : '계좌이체', '법인카드'], method()) + `<div class="full"><b>지급 내역</b>${items().map((x, j) => `<div class="it">${[['payee', '받는 곳'], ['amount', '금액(원)'], ...(card ? [] : [['bank', '입금 계좌(은행, 번호, 예금주)'], ['due', '송금 기한']])].map(([n, l]) => `<label for="it_${j}_${n}">${l}<input id="it_${j}_${n}" type="${n === 'due' ? 'date' : 'text'}" ${n === 'amount' ? 'inputmode="numeric"' : n === 'payee' ? 'list="payees"' : ''} autocomplete="off" value="${esc(x[n] ?? '')}"></label>`).join('')}${j ? `<button type="button" data-rmitem="${j}">이 줄 빼기</button>` : ''}</div>`).join('')}<button type="button" data-additem>받는 곳 추가</button><datalist id="payees">${payees.map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>` : ''}
+    ${pay ? s('account', '계정과목', ['선택하세요', ...ACC], F.account) + s('how', '결제 방법', [kind === 'exp' ? '개인 선지출' : '계좌이체', '법인카드'], method()) + `<div class="full"><b>지급 내역</b>${items().map((x, j) => `<div class="it">${[['payee', '받는 곳'], ['amount', '금액(원)'], ...(card ? [] : [['bank', '입금 계좌(은행, 번호, 예금주)'], ['due', '송금 기한']])].map(([n, l]) => `<label for="it_${j}_${n}">${l}<input id="it_${j}_${n}" type="${n === 'due' ? 'date' : 'text'}" ${n === 'amount' ? 'inputmode="numeric"' : n === 'payee' ? 'list="payees"' : ''} autocomplete="off" value="${esc(x[n] ?? '')}"></label>`).join('')}${j ? `<button type="button" data-rmitem="${j}">이 줄 빼기</button>` : ''}</div>`).join('')}${salary() ? '<small>급여는 받는 곳에 「급여」라고 쓰고 회사 총액 한 줄만 적습니다. 개인별 명세는 첨부로 넣으십시오.</small>' : '<button type="button" data-additem>받는 곳 추가</button>'}<datalist id="payees">${payees.map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>` : ''}
     ${kind === 'pay' ? i('goal', '목적') : ''}<label class="full" for="body">${{ seal: '용도와 날인 부수', leave: '사유' }[kind] || '내용'}<textarea id="body" rows="4">${v('body')}</textarea></label>${src ? i('note', '정정 사유') : kind === 'pay' ? i('note', '특이사항 (선택)') : ''}
     <label class="full" for="files">${pay ? '증빙 (세금계산서, 영수증, 통장사본)' : kind === 'seal' ? '날인할 문서' : '첨부 (선택)'}, 파일당 20MB까지<input id="files" type="file" multiple></label>${F.files?.length ? `<small class="full">첨부: ${F.files.map(f => esc(f.name)).join(', ')}</small>` : ''}
-    <label class="full ck" for="secret"><input id="secret" type="checkbox" ${F.secret ? 'checked' : ''}> 비공개 (기안자, 결재선, 참조자만 봅니다${pay ? '. 지급 건은 경영지원도 봅니다' : ''})</label>
+    <label class="full ck" for="secret"><input id="secret" type="checkbox" ${F.secret || salary() ? 'checked' : ''} ${salary() ? 'disabled' : ''}>${salary() ? ' 급여는 항상' : ''} 비공개 (기안자, 결재선, 참조자만 봅니다${pay ? '. 지급 건은 경영지원도 봅니다' : ''})</label>
     ${lineForm(pay && !card ? `계좌이체 건은 ${esc(M(fin).name)}님이 마지막 결재자여야 합니다.` : '')}<button class="go full">결재 올리기</button><small class="full">쓰던 내용은 이 기기에 임시로 남습니다(첨부 제외). 올린 뒤에는 고칠 수 없으니 금액과 받는 곳을 한 번 더 확인하십시오. <button type="button" data-clear>쓰던 내용 비우기</button></small></form>`;
   },
   leave() {
@@ -187,7 +188,7 @@ function draw() {
 }
 async function submit() {
   const pay = paying(), card = method() === '법인카드', line = lineNow(), steps = line.filter(x => x.role !== '참조'), end = steps.at(-1), e = [], files = F.files || [], fin = D.final[co()];
-  const p = { kind, company: co(), title: (F.title || '').trim(), goal: F.goal, body: F.body, note: F.note, secret: !!F.secret, line, payments: [], leave_days: [] };
+  const p = { kind, company: co(), title: (F.title || '').trim(), goal: F.goal, body: F.body, note: F.note, secret: !!F.secret || salary(), line, payments: [], leave_days: [] };
   if (kind === 'leave') {
     p.leave_days = ldays().filter(x => x.day).map(x => ({ day: x.day, kind: LEAVE[x.type][0], hours: LEAVE[x.type][1] }));
     if (p.leave_days.length !== ldays().length) e.push('휴가 날짜');
@@ -203,6 +204,7 @@ async function submit() {
   if (files.some(f => f.size > 20971520)) e.push('20MB가 넘는 파일이 있습니다');
   if (pay) {
     p.pay_method = method(); p.account = F.account === '선택하세요' ? '' : F.account || '';
+    if (salary() && items().length > 1) e.push('급여는 총액 한 줄만 적고, 개인별 명세는 첨부로');
     if (!p.account) e.push('계정과목'); if (p.account === '기타' && !p.body?.trim()) e.push('계정과목이 기타이면 내용에 사유');
     p.payments = items().map(x => ({ ...x, amount: Number(String(x.amount || '').replace(/[^0-9]/g, '')) }));
     p.payments.forEach((x, j) => { const m = [!x.payee?.trim() && '받는 곳', !x.amount && '금액', !card && !x.bank?.trim() && '입금 계좌', !card && !x.due && '송금 기한'].filter(Boolean); if (m.length) e.push(`지급 내역 ${j + 1}번째 줄: ${m.join(', ')}`); });
@@ -238,7 +240,7 @@ document.addEventListener('change', e => {
   if (t.dataset.fin) return run(() => rpc('set_final_approver', { p_company: t.dataset.fin, p_email: t.value }), '최종 결재자를 바꿨습니다.');
   if (!t.closest('#form')) return; field(t);
   if (t.dataset.role) { const l = [...lineNow()], [x] = l.splice(+t.dataset.role, 1); if (x.role === '참조' || t.value === '참조') F.line = addTo(l, x.email, t.value); else { l.splice(+t.dataset.role, 0, { ...x, role: t.value }); F.line = l; } draw(); }
-  else if (['money', 'how', 'company'].includes(t.id)) { if (t.id === 'company') delete F.line; errs = []; draw(); $(t.id)?.focus(); }
+  else if (['money', 'how', 'company', 'account'].includes(t.id)) { if (t.id === 'company') delete F.line; errs = []; draw(); $(t.id)?.focus(); }
   else if (/^it_\d+_payee$/.test(t.id)) { const x = items()[+t.id.split('_')[1]], old = D.docs.flatMap(d => d.payments).find(y => y.payee === t.value.trim() && y.bank); if (old && !x.bank) { x.bank = old.bank; draw(); } }
 });
 document.addEventListener('submit', e => {
