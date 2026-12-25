@@ -7,9 +7,10 @@ const KIND = { pay: '품의', exp: '지출결의', seal: '인감날인', leave: 
 // 하이웍스 회계지원에 등록되어 있던 계정과목 16종 그대로.
 const ACC = ['컨설팅지출', '수수료비용', '복리후생비(야근식대)', '복리후생비(기타식대)', '복리후생비(기타그외)', '여비교통비', '접대비', '회의비', '소모품비', '도서인쇄비', '통신비(우편발송)', '운반비(택배발송)', '차량유지비', '보험료', '교육운영비', '급여', '기타'];
 const LEAVE = { '연차': ['연차', 8], '오전 반차': ['연차', 4], '오후 반차': ['연차', 4], '경조휴가': ['경조휴가', 8], '대체휴무': ['대체휴무', 8] };
-let db, D, tab = 'box', open = null, kind = 'pay', F = {}, errs = [], busy = false, sub = '', q = '', addRole = '결재', whoq = '', armed = '', aud = null, feedKey = '', O = { q: '', year: '', page: 0, data: null, doc: null };
+let db, D, tab = 'box', open = null, kind = 'pay', F = {}, errs = [], busy = false, sub = '', q = '', armed = '', aud = null, feedKey = '', backKey = '', O = { q: '', year: '', page: 0, data: null, doc: null };
 const oldLoad = async () => { O.data = await rpc('old_search', { p_q: O.q, p_year: O.year ? +O.year : null, p_page: O.page }); };
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+const onDrive = async f => (await db.from('drive_files').select('drive_id,moved_at').eq('attachment_id', f.id).maybeSingle()).data;
 const sha = async b => hex(await crypto.subtle.digest('SHA-256', b));
 const today = () => kst(Date.now());
 const wd = day => '일월화수목금토'[new Date(day + 'T00:00').getDay()];
@@ -69,26 +70,20 @@ const method = () => F.how || (kind === 'exp' ? '개인 선지출' : '계좌이�
 const salary = () => paying() && F.account === '급여';
 const usable = l => l.filter(x => x.email !== D.me && D.members.some(m => m.email === x.email && m.active));
 const docLine = d => [...d.approvers.map(a => ({ email: a.email, role: a.role })), ...d.ccs.map(email => ({ email, role: '참조' }))];
-function lineNow() {
-  if (F.line) return F.line;
-  const last = D.docs.find(d => d.drafter === D.me && d.kind === kind && d.company === co() && d.approvers.length), fin = D.final[co()];
-  return usable(last ? docLine(last) : fin ? [{ email: fin, role: '결재' }] : []);
-}
-// 참조는 순서가 없어 뒤로 모으고, 새로 넣는 사람은 최종 결재자 바로 앞에 선다.
-function addTo(line, email, role) {
-  const steps = line.filter(x => x.role !== '참조'), cc = line.filter(x => x.role === '참조'), x = { email, role }, end = steps.at(-1);
-  if (role === '참조') cc.push(x); else if (end && end.email === D.final[co()] && end.role === '결재') steps.splice(-1, 0, x); else steps.push(x);
-  return [...steps, ...cc];
-}
-const names = line => D.members.filter(m => m.active && m.email !== D.me && !line.some(x => x.email === m.email) && m.name.includes(whoq.trim())).map(m => `<button type="button" data-add="${esc(m.email)}">${esc(m.name)}</button>`).join('') || '<small>해당하는 이름이 없습니다.</small>';
+// 결재선은 칸으로 쌓는다. 처음에는 1차 칸 하나만 있고, 추가할 때마다 다음 차례 칸이 생긴다. 참조는 순서가 없어 뒤로 모은다.
+const lineNow = () => F.line || [{ email: '', role: '결재' }];
+const order = l => [...l.filter(x => x.role !== '참조'), ...l.filter(x => x.role === '참조')];
+const filled = l => l.filter(x => x.email);
 function lineForm(hint) {
   const line = lineNow(), n = line.filter(x => x.role !== '참조').length;
+  const row = (x, j) => { const cc = x.role === '참조', nth = cc ? '참조' : n > 1 && j === n - 1 ? `${n}차(최종)` : `${j + 1}차`, who = D.members.filter(m => m.active && m.email !== D.me && (m.email === x.email || !line.some(y => y.email === m.email)));
+    return `<li><small>${nth}</small><select class="who" data-who="${j}" aria-label="${nth}${cc ? '' : ' 결재자'}"><option value="">${cc ? '참조할 사람' : '결재자'} 선택</option>${who.map(m => `<option value="${esc(m.email)}" ${m.email === x.email ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>${cc ? '' : `<select data-role="${j}" aria-label="${nth} 역할">${['결재', '합의'].map(r => `<option ${r === x.role ? 'selected' : ''}>${r}</option>`).join('')}</select>`}${!cc && j ? `<button type="button" data-up="${j}" aria-label="${nth}를 앞 순서로">↑</button>` : ''}${cc || n > 1 ? `<button type="button" data-del="${j}" aria-label="${nth} 빼기">×</button>` : ''}</li>`; };
   return `<div class="full"><b>결재선</b>
-    <div class="grp"><small>내 결재선 불러오기</small><div class="kinds">${D.lines.map((l, j) => `<span class="duo"><button type="button" data-load="${j}">${esc(l.name)}</button><button type="button" data-drop="${j}" aria-label="${esc(l.name)} 결재선 지우기">×</button></span>`).join('') || '<small>저장한 결재선이 없습니다. 아래에서 정한 뒤 이름을 붙여 저장하면 여기에 나옵니다.</small>'}</div></div>
-    <ol class="ln">${line.map((x, j) => `<li><span>${x.role === '참조' ? '' : j + 1 + '. '}${esc(M(x.email).name)}</span><select data-role="${j}" aria-label="${esc(M(x.email).name)} 역할">${ROLES.map(r => `<option ${r === x.role ? 'selected' : ''}>${r}</option>`).join('')}</select><button type="button" data-up="${j}" aria-label="${esc(M(x.email).name)} 앞으로" ${j && j < n ? '' : 'disabled'}>↑</button><button type="button" data-del="${j}">빼기</button></li>`).join('') || '<li>아래에서 이름을 누르면 들어갑니다.</li>'}</ol>
-    <div class="grp"><small>사람 추가</small><div class="kinds">${ROLES.map(r => `<button type="button" data-addrole="${r}" aria-pressed="${r === addRole}">${r}</button>`).join('')}</div><input id="whoq" aria-label="이름으로 찾기" placeholder="이름으로 찾기" autocomplete="off" value="${esc(whoq)}"><div class="kinds" id="names">${names(line)}</div></div>
-    <div class="grp"><small>이 결재선 저장</small><div class="act"><input id="lname" aria-label="결재선 이름" maxlength="30" placeholder="예: 외주비"><button type="button" data-saveline>저장</button></div></div>
-    <small>합의는 동의나 반대로 답하고, 반대해도 사유가 남은 채 다음 사람에게 넘어갑니다. 참조는 보기와 의견만 가능합니다. ${hint}</small></div>`;
+    ${D.lines.length ? `<div class="grp"><small>내 결재선 불러오기</small><div class="kinds">${D.lines.map((l, j) => `<span class="duo"><button type="button" data-load="${j}">${esc(l.name)}</button><button type="button" data-drop="${j}" aria-label="${esc(l.name)} 결재선 지우기">×</button></span>`).join('')}</div></div>` : ''}
+    <ol class="ln">${line.map(row).join('')}</ol>
+    <div class="kinds"><button type="button" data-addstep="결재">결재선 추가</button><button type="button" data-addstep="참조">참조 추가</button></div>
+    ${filled(line).length ? `<div class="grp"><small>이 결재선 저장</small><div class="act"><input id="lname" aria-label="결재선 이름" maxlength="30" placeholder="예: 외주비"><button type="button" data-saveline>저장</button></div></div>` : ''}
+    <small>1차부터 차례로 결재합니다. 합의는 동의나 반대로 답하고, 반대해도 사유가 남은 채 다음 사람에게 넘어갑니다. 참조는 보기와 의견만 가능합니다. ${hint}</small></div>`;
 }
 
 const V = {
@@ -152,7 +147,8 @@ const V = {
     <section class="sec"><h3>귀속 프로젝트·브랜드 ${D.projects.length}개</h3>${D.projects.map(x => `<div class="pay"><span><strong>${esc(x.name)}</strong><small>${esc(CO(x.company))}, ${esc(x.kind)}</small></span><span class="st ${x.active ? 'on' : ''}">${x.active ? '사용' : '사용 중지'}</span><button data-pj="${x.id}" data-on="${x.active ? '' : '1'}">${x.active ? '사용 중지' : '다시 사용'}</button></div>`).join('') || '<p class="none">아직 없습니다. 기안할 때 더할 수 있습니다.</p>'}<p class="sub" style="padding-top:12px">사용을 중지해도 이미 올린 문서의 귀속은 그대로 남습니다. 이름은 바꿀 수 없으니, 잘못 만든 것은 중지하고 새로 만듭니다.</p></section>
     <section class="sec"><h3>기록 점검</h3><p style="padding:14px 0">올린 문서의 내용과 이력이 올린 때와 같은지 전부 다시 계산해 봅니다.</p><button data-audit>지금 점검</button>${aud ? `<p style="padding-top:14px" class="${aud.bad_docs.length || aud.bad_rows || aud.gaps ? 'err' : ''}">${aud.bad_docs.length || aud.bad_rows || aud.gaps ? `이상이 있습니다. 내용이 달라진 문서 ${aud.bad_docs.length}건${aud.bad_docs.length ? ' (' + esc(aud.bad_docs.join(', ')) + ')' : ''}, 달라진 이력 ${aud.bad_rows}줄, 빠진 이력 ${aud.gaps}줄.` : `문서 ${aud.docs}건, 이력 ${aud.rows}줄이 모두 올린 때와 같습니다.`}${aud.head ? `<br><small>마지막 이력의 지문 ${esc(aud.head)}</small>` : ''}</p>` : ''}</section>
     ${adm ? `<section class="sec"><h3>지난 문서 옮겨 넣기</h3><p style="padding:14px 0">하이웍스 백업을 변환한 파일(old_docs.json)을 올립니다. 이미 있는 문서번호는 건너뛰고, 넣은 뒤에는 고치거나 지울 수 없습니다.</p><input id="oldfile" type="file" accept=".json,application/json" aria-label="지난 문서 파일"></section>` : ''}
-    ${adm ? `<section class="sec"><h3>재무 시트 연결</h3><p style="padding:14px 0">재무 시트의 스크립트가 결재가 끝난 이체 건을 읽어 갈 때 쓰는 열쇠입니다. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p><button data-feedkey>열쇠 새로 만들기</button>${feedKey ? `<div class="act"><input readonly aria-label="새 열쇠" value="${esc(feedKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다. 재무 시트 스크립트 속성에만 넣고, 문서나 메일에는 적지 마십시오.</p>` : ''}</section>` : ''}`;
+    ${adm ? `<section class="sec"><h3>재무 시트 연결</h3><p style="padding:14px 0">재무 시트의 스크립트가 결재가 끝난 이체 건을 읽어 갈 때 쓰는 열쇠입니다. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p><button data-feedkey>열쇠 새로 만들기</button>${feedKey ? `<div class="act"><input readonly aria-label="새 열쇠" value="${esc(feedKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다. 재무 시트 스크립트 속성에만 넣고, 문서나 메일에는 적지 마십시오.</p>` : ''}</section>
+    <section class="sec"><h3>드라이브 보관</h3><p style="padding:14px 0">매일 사본을 만들고 첨부를 드라이브로 옮기는 스크립트가 쓰는 열쇠입니다. 모든 결재 내용을 읽을 수 있으니 스크립트 속성에만 넣으십시오. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p><button data-backkey>보관 열쇠 새로 만들기</button>${backKey ? `<div class="act"><input readonly aria-label="새 보관 열쇠" value="${esc(backKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다.</p>` : ''}</section>` : ''}`;
   },
   member() {
     const m = D.members.find(x => x.email === sub) || { active: true, role: 'staff', company: 'WK' }, u = m.email ? leaveUse(m.email) : {};
@@ -187,7 +183,7 @@ function draw() {
   $('app').innerHTML = open ? V.doc() : V[tab]();
 }
 async function submit() {
-  const pay = paying(), card = method() === '법인카드', line = lineNow(), steps = line.filter(x => x.role !== '참조'), end = steps.at(-1), e = [], files = F.files || [], fin = D.final[co()];
+  const pay = paying(), card = method() === '법인카드', slots = lineNow(), line = filled(slots), steps = line.filter(x => x.role !== '참조'), end = steps.at(-1), e = [], files = F.files || [], fin = D.final[co()];
   const p = { kind, company: co(), title: (F.title || '').trim(), goal: F.goal, body: F.body, note: F.note, secret: !!F.secret || salary(), line, payments: [], leave_days: [] };
   if (kind === 'leave') {
     p.leave_days = ldays().filter(x => x.day).map(x => ({ day: x.day, kind: LEAVE[x.type][0], hours: LEAVE[x.type][1] }));
@@ -210,7 +206,7 @@ async function submit() {
     p.payments.forEach((x, j) => { const m = [!x.payee?.trim() && '받는 곳', !x.amount && '금액', !card && !x.bank?.trim() && '입금 계좌', !card && !x.due && '송금 기한'].filter(Boolean); if (m.length) e.push(`지급 내역 ${j + 1}번째 줄: ${m.join(', ')}`); });
     if (!card && D.me !== fin && (end?.email !== fin || end.role !== '결재')) e.push(`마지막 결재자는 ${M(fin).name}`);
   }
-  if (!steps.length && D.me !== fin) e.push('결재자 1명 이상');
+  slots.forEach((x, j) => { if (!x.email && (slots.length > 1 || D.me !== fin)) e.push(x.role === '참조' ? '참조할 사람을 고르거나 칸을 빼기' : `${j + 1}차 결재자`); });
   if (end && end.role !== '결재') e.push('결재선의 마지막은 합의가 아니라 결재');
   errs = e; if (e.length) { draw(); scrollTo(0, 0); return; }
   const ok = await run(async () => {
@@ -220,12 +216,12 @@ async function submit() {
       const sha256 = await sha(await f.arrayBuffer()), { error } = await db.storage.from('files').upload(path, f); if (error) throw new Error('첨부를 올리지 못했습니다: ' + f.name);
       p.files.push({ path, name: f.name, sha256, size: f.size });
     }
-    await rpc('submit_document', { p }); F = {}; whoq = ''; tab = 'box'; keep();
+    await rpc('submit_document', { p }); F = {}; tab = 'box'; keep();
   }, '결재를 올렸습니다.');
   if (ok) scrollTo(0, 0);
 }
 function field(t) {
-  if (['lname', 'whoq'].includes(t.id) || t.dataset.role) return;
+  if (t.id === 'lname' || t.dataset.role || t.dataset.who) return;
   if (t.id === 'company') delete F.project;
   const g = /^(it|ld)_(\d+)_(\w+)$/.exec(t.id);
   if (g) (g[1] === 'it' ? items() : ldays())[+g[2]][g[3]] = t.value;
@@ -233,13 +229,13 @@ function field(t) {
   else if (t.type === 'file') F.files = [...t.files];
   else F[t.id] = t.value;
 }
-document.addEventListener('input', e => { if (e.target.closest('#form')) field(e.target); if (e.target.id === 'whoq') { whoq = e.target.value; $('names').innerHTML = names(lineNow()); } });
+document.addEventListener('input', e => { if (e.target.closest('#form')) field(e.target); });
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'oldfile' && t.files[0]) return run(async () => { let a; try { a = JSON.parse(await t.files[0].text()); } catch { throw new Error('JSON 파일이 아닙니다.'); } if (!Array.isArray(a)) throw new Error('문서 목록이 아닙니다.'); let n = 0; for (let i = 0; i < a.length; i += 200) n += await rpc('import_old', { p: a.slice(i, i + 200) }); say(`${a.length}건 가운데 ${n}건을 넣었습니다. 나머지는 이미 있던 문서입니다.`); });
   if (t.dataset.fin) return run(() => rpc('set_final_approver', { p_company: t.dataset.fin, p_email: t.value }), '최종 결재자를 바꿨습니다.');
   if (!t.closest('#form')) return; field(t);
-  if (t.dataset.role) { const l = [...lineNow()], [x] = l.splice(+t.dataset.role, 1); if (x.role === '참조' || t.value === '참조') F.line = addTo(l, x.email, t.value); else { l.splice(+t.dataset.role, 0, { ...x, role: t.value }); F.line = l; } draw(); }
+  if (t.dataset.role || t.dataset.who) { const w = t.dataset.who, j = +(w ?? t.dataset.role); F.line = lineNow().map((x, i) => i === j ? { ...x, [w ? 'email' : 'role']: t.value } : x); draw(); keep(); document.querySelector(`[data-${w ? 'who' : 'role'}="${j}"]`)?.focus(); }
   else if (['money', 'how', 'company', 'account'].includes(t.id)) { if (t.id === 'company') delete F.line; errs = []; draw(); $(t.id)?.focus(); }
   else if (/^it_\d+_payee$/.test(t.id)) { const x = items()[+t.id.split('_')[1]], old = D.docs.flatMap(d => d.payments).find(y => y.payee === t.value.trim() && y.bank); if (old && !x.bank) { x.bank = old.bank; draw(); } }
 });
@@ -259,11 +255,12 @@ document.addEventListener('click', async e => {
   if ('no' in s) return run(async () => { await rpc('decide', { p_doc: open, p_ok: false, p_note: memo() }); open = null; }, turn(d).role === '합의' ? '반대 의견을 남기고 다음 사람에게 넘겼습니다.' : '반려했습니다.');
   if ('comment' in s) return run(() => rpc('add_comment', { p_doc: open, p_note: memo() }), '의견을 남겼습니다.');
   if ('recall' in s) return run(() => rpc('recall', { p_doc: open, p_note: memo() }), '회수했습니다.');
-  if ('check' in s) return (async () => { try { const r = await rpc('check_doc', { p_doc: open }), bad = [];
-    for (const f of d.files) { if (!f.sha256) continue; const { data, error } = await db.storage.from('files').download(f.path); if (error || await sha(await data.arrayBuffer()) !== f.sha256) bad.push(f.name); }
-    say(r.ok && r.history && !bad.length ? `올린 때와 같습니다. 문서 내용, 이력, 첨부 ${d.files.length}개를 다시 계산해 확인했습니다.` : '올린 때와 다릅니다: ' + [!r.ok && '문서 내용', !r.history && '이력', ...bad].filter(Boolean).join(', ') + '. 관리자에게 알려 주십시오.'); } catch (x) { say(x.message); } })();
+  if ('check' in s) return (async () => { try { const r = await rpc('check_doc', { p_doc: open }), bad = []; let far = 0;
+    for (const f of d.files) { if (!f.sha256) continue; if ((await onDrive(f))?.moved_at) { far++; continue; } const { data, error } = await db.storage.from('files').download(f.path); if (error || await sha(await data.arrayBuffer()) !== f.sha256) bad.push(f.name); }
+    say(r.ok && r.history && !bad.length ? `올린 때와 같습니다. 문서 내용, 이력, 첨부 ${d.files.length - far}개를 다시 계산해 확인했습니다.${far ? ` 드라이브로 옮긴 첨부 ${far}개는 매일 보관 작업이 확인합니다.` : ''}` : '올린 때와 다릅니다: ' + [!r.ok && '문서 내용', !r.history && '이력', ...bad].filter(Boolean).join(', ') + '. 관리자에게 알려 주십시오.'); } catch (x) { say(x.message); } })();
   if ('audit' in s) return run(async () => { aud = await rpc('audit', {}); });
   if ('feedkey' in s) return run(async () => { feedKey = await rpc('new_feed_key', {}); }, '새 열쇠를 만들었습니다.');
+  if ('backkey' in s) return run(async () => { backKey = await rpc('new_backup_key', {}); }, '새 열쇠를 만들었습니다.');
   if ('addproject' in s) return run(async () => { F.project = String(await rpc('add_project', { p_company: co(), p_kind: F.pkind || '프로젝트', p_name: F.pname || '' })); delete F.pname; }, '귀속 목록에 더했습니다.');
   if (s.pj) return run(() => rpc('set_project_active', { p_id: +s.pj, p_active: !!s.on }), '바꿨습니다.');
   if (s.rmhol) return run(() => rpc('set_holiday', { p_day: s.rmhol, p_name: '' }), '공휴일에서 뺐습니다.');
@@ -273,14 +270,13 @@ document.addEventListener('click', async e => {
   if (s.tab === 'old') { O.doc = null; open = null; tab = 'old'; return run(oldLoad); }
   if ('clear' in s) { F = {}; errs = []; return draw(); }
   if ('noamend' in s) { delete F.amends; return draw(); }
-  if ('saveline' in s) { const n = $('lname').value.trim(); return n ? run(() => rpc('save_line', { p_name: n, p_line: lineNow() }), `「${n}」 결재선을 저장했습니다.`) : say('결재선 이름을 적어 주십시오.'); }
+  if ('saveline' in s) { const n = $('lname').value.trim(); return n ? run(() => rpc('save_line', { p_name: n, p_line: filled(lineNow()) }), `「${n}」 결재선을 저장했습니다.`) : say('결재선 이름을 적어 주십시오.'); }
   if (s.drop) { const n = D.lines[+s.drop].name; return run(() => rpc('delete_line', { p_name: n }), `「${n}」 결재선을 지웠습니다.`); }
-  if (s.load) { const l = D.lines[+s.load], ok = usable(l.line); F.line = ok; say(ok.length < l.line.length ? '사용이 중지된 사람을 빼고 불러왔습니다.' : `「${l.name}」 결재선을 불러왔습니다.`); return draw(); }
-  if (s.add) { F.line = addTo(lineNow(), s.add, addRole); whoq = ''; return draw(); }
-  if (s.addrole) { addRole = s.addrole; return draw(); }
+  if (s.load) { const l = D.lines[+s.load], ok = usable(l.line); F.line = ok.length ? ok : undefined; say(ok.length < l.line.length ? '사용이 중지된 사람을 빼고 불러왔습니다.' : `「${l.name}」 결재선을 불러왔습니다.`); return draw(); }
+  if (s.addstep) { F.line = order([...lineNow(), { email: '', role: s.addstep }]); return draw(); }
   if (s.paid) { if (armed !== s.paid) { armed = s.paid; return draw(); } armed = ''; return run(() => rpc('mark_paid', { p_payment: +s.paid }), '이체 완료로 표시했습니다.'); }
-  if (s.file) { const { data, error } = await db.storage.from('files').createSignedUrl(s.file, 120); return error ? say('파일을 열지 못했습니다.') : location.assign(data.signedUrl); }
-  if (s.tab) { tab = s.tab; open = null; errs = []; feedKey = ''; armed = ''; if (tab === 'box') { try { await load(); } catch (x) { say(x.message); } } }
+  if (s.file) { const g = await onDrive(d.files.find(f => f.path === s.file)); if (g?.moved_at) return location.assign('https://drive.google.com/file/d/' + g.drive_id + '/view'); const { data, error } = await db.storage.from('files').createSignedUrl(s.file, 120); return error ? say('파일을 열지 못했습니다.') : location.assign(data.signedUrl); }
+  if (s.tab) { tab = s.tab; open = null; errs = []; feedKey = backKey = ''; armed = ''; if (tab === 'box') { try { await load(); } catch (x) { say(x.message); } } }
   else if (s.open) open = +s.open; else if ('back' in s) open = null;
   else if (s.kind) { kind = s.kind; errs = []; delete F.line; delete F.how; }
   else if ('newleave' in s) { kind = 'leave'; tab = 'new'; errs = []; delete F.line; }
