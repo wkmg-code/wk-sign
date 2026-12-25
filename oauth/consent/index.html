@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>WK Sign 연결 허용</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/static/pretendard.min.css">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#17181a);--ink:light-dark(#1f2124,#f0f0ee);--sub:light-dark(#63666c,#a6a8ad);--line:light-dark(#e3e3e0,#33353a);--red:light-dark(#bb141a,#ff7278)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Pretendard,"Apple SD Gothic Neo",sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+main{max-width:480px;margin:0 auto;padding:72px 24px}h1{font-size:30px;font-weight:300;letter-spacing:-.03em;margin:0 0 28px}h1 b{font-weight:700}h1::after{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--red);margin-left:3px}
+h2{font-size:21px;margin:0 0 8px}p{margin:0 0 14px}ul{margin:0 0 22px;padding-left:20px}.sub{color:var(--sub);font-size:14px}.err{color:var(--red)}
+.act{display:flex;gap:10px;flex-wrap:wrap;margin:24px 0}button{font:inherit;color:inherit;cursor:pointer;min-height:46px;border:1px solid var(--line);background:var(--bg);border-radius:999px;padding:8px 24px;font-weight:500}button.go{background:var(--ink);border-color:var(--ink);color:var(--bg);font-weight:600}button:disabled{opacity:.4}
+</style></head><body><main><h1><b>WK</b> Sign</h1><div id="box"><p>확인하고 있습니다.</p></div></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.js" integrity="sha384-8iyj9fdzaHyaEbnrpV+/XO7DfQDpyCLUCXjvf8ZUSCdo2V6Tl2aFEkgp+PKsaN+p" crossorigin="anonymous"></script>
+<script src="../../config.js?v=0.26"></script>
+<script>
+'use strict';
+// 클로드가 WK Sign을 읽어도 되는지 본인에게 묻는 화면. 클로드가 아닌 곳에서 온 요청은 허용할 수 없다.
+const C = window.WK_CONFIG, box = document.getElementById('box'), esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const show = h => { box.innerHTML = h; }, stop = m => show(`<h2>연결할 수 없습니다</h2><p class="err">${esc(m)}</p>`);
+const claude = u => { try { const x = new URL(u); return x.protocol === 'https:' && ['claude.ai', 'claude.com'].includes(x.hostname) && !x.port; } catch { return false; } };
+(async () => {
+  const id = new URLSearchParams(location.search).get('authorization_id'); if (!/^[\w-]{8,100}$/.test(id || '')) return stop('클로드의 커넥터 설정에서 「연결」을 눌러 들어와야 하는 화면입니다.');
+  const db = supabase.createClient(C.url, C.key), { data: { session } } = await db.auth.getSession();
+  if (!session) return login(db);
+  const { data: name, error: e0 } = await db.rpc('mcp_ok'); if (e0) return stop('로그인을 확인하지 못했습니다. 새로 고친 뒤 다시 해 보십시오.');
+  const other = '<div class="act"><button id="out">다른 계정으로 로그인</button></div>', outBtn = () => { document.getElementById('out').onclick = async () => { await db.auth.signOut({ scope: 'local' }); location.reload(); }; };
+  if (!name) { stop(`${session.user.email} 계정에는 클로드 연결 권한이 없습니다.`); box.insertAdjacentHTML('beforeend', other); return outBtn(); }
+  const { data: d, error } = await db.auth.oauth.getAuthorizationDetails(id); if (error) return stop('요청이 만료되었거나 올바르지 않습니다. 클로드에서 다시 연결해 주십시오.');
+  if (!d.authorization_id) return claude(d.redirect_url) ? location.replace(d.redirect_url) : stop('클로드가 아닌 곳에서 온 요청입니다.');
+  if (!claude(d.redirect_uri)) return stop(`클로드가 아닌 곳(${d.redirect_uri})에서 온 요청이라 허용하지 않습니다.`);
+  show(`<h2>클로드에서 WK Sign을 읽도록 허용할까요?</h2><p class="sub">${esc(name)} (${esc(session.user.email)}), 연결할 곳 ${esc(new URL(d.redirect_uri).hostname)}</p>
+    <p>허용하면 클로드가 할 수 있는 일</p><ul><li>${esc(name)}님이 볼 수 있는 결재 문서를 검색하고 읽기</li><li>결재 대기 문서 확인</li></ul>
+    <p>할 수 없는 일</p><ul><li>기안, 결재, 수정, 이체 표시</li><li>비공개 문서와 첨부 파일의 내용 보기</li></ul>
+    <p class="sub">계좌번호와 주민등록번호는 가려서 보냅니다. 클로드가 읽은 문서 내용은 클로드 대화에 남습니다.</p><div class="act"><button class="go" id="yes">허용</button><button id="no">허용하지 않음</button><button id="out">다른 계정으로 로그인</button></div>`); outBtn();
+  const done = async ok => { for (const b of box.querySelectorAll('button')) b.disabled = true; const r = await (ok ? db.auth.oauth.approveAuthorization(id, { skipBrowserRedirect: true }) : db.auth.oauth.denyAuthorization(id, { skipBrowserRedirect: true })); r.error || !claude(r.data.redirect_url) ? stop('처리하지 못했습니다. 클로드에서 다시 연결해 주십시오.') : location.replace(r.data.redirect_url); };
+  document.getElementById('yes').onclick = () => done(true); document.getElementById('no').onclick = () => done(false);
+})().catch(() => stop('화면을 여는 중에 문제가 생겼습니다. 새로 고친 뒤 다시 해 보십시오.'));
+async function login(db) {
+  show('<h2>먼저 로그인해 주십시오</h2><p>회사 메일(wkmg.co.kr) 계정으로 로그인하면 이어집니다.</p><div id="gbtn"></div>');
+  const nonce = crypto.randomUUID(), hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(nonce)))].map(x => x.toString(16).padStart(2, '0')).join(''), g = document.createElement('script'); g.src = 'https://accounts.google.com/gsi/client'; g.onerror = () => stop('구글 로그인 버튼을 불러오지 못했습니다.');
+  g.onload = () => { google.accounts.id.initialize({ client_id: C.google, nonce: hash, hd: 'wkmg.co.kr', callback: async r => { const { error } = await db.auth.signInWithIdToken({ provider: 'google', token: r.credential, nonce }); error ? stop('로그인하지 못했습니다: ' + error.message) : location.reload(); } }); google.accounts.id.renderButton(document.getElementById('gbtn'), { theme: 'outline', size: 'large', shape: 'pill', text: 'signin_with', locale: 'ko', width: 280 }); };
+  document.head.append(g);
+}
+</script></body></html>

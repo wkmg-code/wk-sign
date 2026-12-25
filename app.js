@@ -32,7 +32,7 @@ const findForm = year => `<form class="act" id="oldfind" role="search"><input id
 const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '지금'}` : '', f.people.length ? '기안자 ' + f.people.join(', ') : '', f.company ? '회사 ' + f.company : '', f.kinds.length ? '종류 ' + f.kinds.join(', ') : '', f.min || f.max ? `금액 ${f.min ? won(f.min) + ' 이상' : ''}${f.min && f.max ? ' ' : ''}${f.max ? won(f.max) + ' 이하' : ''}` : '', f.status ? '상태 ' + f.status : '', ...f.words.map(g => '낱말 ' + g.join(' 또는 '))].filter(Boolean).join(' / ') || '';
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 // 게시할 때마다 버전과 날짜를 올린다. 푸터에 보인다.
-const VER = ['0.25', '2026-12-25'];
+const VER = ['0.26', '2026-12-25'];
 $('foot').textContent = `WK마케팅그룹  |  WK Sign 버전 ${VER[0]} (${VER[1]})`;
 const C = window.WK_CONFIG || {};
 // 새 버전이 게시되면 스스로 새 화면으로 바꾼다. 기안을 쓰는 중이면 바꾸지 않고 알리기만 한다. index.html의 ?v= 숫자가 기준이다.
@@ -295,7 +295,9 @@ const V = {
     <section class="sec"><h3>직원 ${D.members.length}명</h3>${D.members.map(m => { const u = leaveUse(m.email); return `<button class="doc" data-member="${esc(m.email)}"><strong>${esc(m.name)}</strong><span class="r">${m.no_leave ? '' : `연차 ${u.total ?? '미등록'}`}</span><small>${esc(CO(m.company))}, ${esc(m.dept)}, ${esc(m.email)}</small><span class="st r">${m.active ? { staff: '직원', support: '경영지원', admin: '관리자' }[m.role] : '사용 중지'}</span></button>`; }).join('')}<br><button data-member="">직원 추가</button></section>
     <section class="sec"><h3>전체 기안 열람</h3><p style="padding:14px 0 0">검은 단추로 표시된 사람은 전부 볼 수 있습니다. 누르면 켜고 끕니다. 그 밖의 직원은 본인이 기안했거나 결재·참조한 것만 봅니다.</p>
     <p class="sub" style="padding:16px 0 8px">새 기안 전체 (비공개 제외). 경영지원은 늘 봅니다.</p><div class="kinds">${D.members.filter(m => m.active && m.role !== 'support').map(m => `<button data-seeall="${esc(m.email)}" aria-pressed="${m.see_all}">${esc(m.name)}</button>`).join('')}</div>
-    <p class="sub" style="padding:0 0 8px">하이웍스에서 옮겨 온 과거 기안 전체. 경영지원과 관리자는 늘 봅니다.</p><div class="kinds">${D.members.filter(m => m.active && m.role === 'staff').map(m => `<button data-seeold="${esc(m.email)}" aria-pressed="${m.see_old}">${esc(m.name)}</button>`).join('')}</div></section>`; },
+    <p class="sub" style="padding:0 0 8px">하이웍스에서 옮겨 온 과거 기안 전체. 경영지원과 관리자는 늘 봅니다.</p><div class="kinds">${D.members.filter(m => m.active && m.role === 'staff').map(m => `<button data-seeold="${esc(m.email)}" aria-pressed="${m.see_old}">${esc(m.name)}</button>`).join('')}</div></section>
+    <section class="sec"><h3>클로드 연결 (MCP)</h3><p style="padding:14px 0 8px">검은 단추로 표시된 사람은 클로드 대화창에서 WK Sign 문서를 검색하고 읽을 수 있습니다. 읽기만 되고, 본인이 볼 수 있는 문서만 나옵니다. 비공개 문서와 첨부 내용은 나오지 않고 계좌번호와 주민등록번호는 가립니다. 끄면 바로 막힙니다.</p><div class="kinds">${D.members.filter(m => m.active).map(m => `<button data-mcp="${esc(m.email)}" aria-pressed="${m.mcp}">${esc(m.name)}</button>`).join('')}</div>
+    <div class="act"><input readonly aria-label="클로드에 등록할 주소" value="${esc(C.url)}/functions/v1/mcp"></div><p class="sub">클로드의 커넥터 설정에서 「커스텀 커넥터 추가」를 누르고 이 주소를 넣은 뒤 「연결」을 누릅니다.</p></section>`; },
   pj() { return `${admTop()}<section class="sec"><h3>귀속 프로젝트·브랜드 ${D.projects.length}개</h3>${D.projects.map(x => `<div class="pay"><span><strong>${esc(x.name)}</strong><small>${esc(CO(x.company))}, ${esc(x.kind)}</small></span><span class="st ${x.active ? 'on' : ''}">${x.active ? '사용' : '사용 중지'}</span><button data-pj="${x.id}" data-on="${x.active ? '' : '1'}">${x.active ? '사용 중지' : '다시 사용'}</button></div>`).join('') || '<p class="none">아직 없습니다. 기안할 때 더할 수 있습니다.</p>'}<p class="sub" style="padding-top:12px">사용을 중지해도 이미 올린 문서의 귀속은 그대로 남습니다. 이름은 바꿀 수 없으니, 잘못 만든 것은 중지하고 새로 만듭니다.</p></section>`; },
   set() {
     const adm = me().role === 'admin';
@@ -426,6 +428,7 @@ document.addEventListener('click', async e => {
     const old = tab === 'old' && !open, id = old ? O.doc.id : open, who = $('ccwho')?.value; if ('addcc' in s && !who) return say('참조할 사람을 골라 주십시오.');
     return run(async () => { await ('addcc' in s ? rpc('add_cc', { p_old: old, p_id: id, p_email: who }) : rpc('remove_cc', { p_cc: +s.rmcc })); if (old) O.doc = await rpc('old_doc', { p_id: id }); }, 'addcc' in s ? `${M(who).name}님이 이제 이 문서를 볼 수 있습니다.` : '참조를 뺐습니다.');
   }
+  if (s.mcp) { const m = M(s.mcp); return run(() => rpc('set_mcp', { p_email: s.mcp, p_on: !m.mcp }), `${m.name}: 클로드 연결을 ${m.mcp ? '껐습니다.' : '켰습니다.'}`); }
   if (s.seeall) { const m = M(s.seeall); return run(() => rpc('set_see_all', { p_email: s.seeall, p_on: !m.see_all }), `${m.name}: 새 기안 ${m.see_all ? '전체 열람을 껐습니다.' : '전체를 볼 수 있습니다.'}`); }
   if (s.seeold) { const m = M(s.seeold); return run(() => rpc('set_see_old', { p_email: s.seeold, p_on: !m.see_old }), `${m.name}: 과거 품의 ${m.see_old ? '전체 열람을 껐습니다.' : '전체를 볼 수 있습니다.'}`); }
   if ('backkey' in s) return run(async () => { backKey = await rpc('new_backup_key', {}); }, '새 열쇠를 만들었습니다.');
