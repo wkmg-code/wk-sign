@@ -68,7 +68,7 @@ const findForm = year => `<form class="act" id="oldfind" role="search"><input id
 const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '지금'}` : '', f.people.length ? '기안자 ' + f.people.join(', ') : '', f.company ? '회사 ' + f.company : '', f.kinds.length ? '종류 ' + f.kinds.join(', ') : '', f.min || f.max ? `금액 ${f.min ? won(f.min) + ' 이상' : ''}${f.min && f.max ? ' ' : ''}${f.max ? won(f.max) + ' 이하' : ''}` : '', f.status ? '상태 ' + f.status : '', ...f.words.map(g => '낱말 ' + g.join(' 또는 '))].filter(Boolean).join(' / ') || '';
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 // 게시할 때마다 버전과 날짜를 올린다. 푸터에 보인다.
-const VER = ['0.35', '2026-12-25'];
+const VER = ['0.36', '2026-12-25'];
 $('foot').textContent = `WK마케팅그룹  |  WK Sign 버전 ${VER[0]} (${VER[1]})`;
 const C = window.WK_CONFIG || {};
 // 새 버전이 게시되면 스스로 새 화면으로 바꾼다. 기안을 쓰는 중이면 바꾸지 않고 알리기만 한다. index.html의 ?v= 숫자가 기준이다.
@@ -187,7 +187,7 @@ function decideBar(d) {
   const agree = turn(d)?.role === '합의', y = agree ? '동의' : '승인', on = armed === 'ok';
   return `<div class="decide" id="decide">${on ? `<p role="status">「${y} 확정」을 누르면 되돌릴 수 없습니다.</p>` : ''}<div><textarea id="memo" rows="1" aria-label="의견" placeholder="의견 (${agree ? '반대' : '반려'} 때 필수)">${esc(W[d.id] || '')}</textarea>${on ? '<button data-okno>취소</button>' : `<button data-no>${agree ? '반대' : '반려'}</button>`}<button class="go" data-ok>${on ? y + ' 확정' : y}</button></div></div>`;
 }
-const row = d => `<button class="doc" data-open="${d.id}"><strong>${d.secret ? '[비공개] ' : ''}${esc(d.title)}</strong><span class="r">${d.payments.length ? won(total(d)) : d.leave_days.length ? days(d) + '일' : ''}</span><small>${KIND[kindOf(d)]}, ${esc(CO(d.company))}, ${esc(M(d.drafter).name)}, ${nd(kst(d.created_at))}</small><span class="st r ${d.status === '완료' ? '' : 'on'}">${esc(state(d))}</span></button>`;
+const row = d => `<button class="doc" data-open="${d.id}"><strong>${d.secret ? '[비공개] ' : ''}${esc(ownLeave(d) ? '휴가 ' + leaveSay(d) : d.title)}</strong><span class="r">${d.payments.length ? won(total(d)) : d.leave_days.length ? days(d) + '일' : ''}</span><small>${KIND[kindOf(d)]}, ${esc(CO(d.company))}, ${esc(M(d.drafter).name)}, ${nd(kst(d.created_at))}</small><span class="st r ${d.status === '완료' ? '' : 'on'}">${esc(state(d))}</span></button>`;
 const list = (t, a, e) => `<section class="sec"><h3>${t} ${a.length}건</h3>${a.slice(0, 100).map(row).join('') || `<p class="none">${e}</p>`}${a.length > 100 ? '<p class="none">최근 100건만 보입니다. 검색으로 좁혀 주십시오.</p>' : ''}</section>`;
 function leaveUse(email, y = today().slice(0, 4)) {
   const g = D.ledger.filter(x => x.email === email && String(x.year) === String(y));
@@ -240,11 +240,40 @@ function leaveRows(y, who = D.me) {
   const c = D.cal.filter(l => l.email === who && l.day.startsWith(y)).map(l => ({ day: l.day, first: 1, what: `${l.kind} ${l.status === '진행' ? '신청 (결재 중)' : l.day > today() ? '예정' : '사용'}`, note: [Number(l.hours) < 8 ? Number(l.hours) + '시간' : '', l.kind === '연차' ? '' : '연차에서 빠지지 않음'].filter(Boolean).join(', '), d: l.kind === '연차' ? -Number(l.hours) / 8 : 0, doc: l.doc }));
   let left = 0; return [...g, ...c].sort((p, q) => p.first - q.first || (p.day < q.day ? -1 : p.day > q.day ? 1 : 0)).map(r => ({ ...r, left: left += r.d })).reverse();
 }
+// 휴가 한 줄은 하루 또는 기간이다. 기간이면 주말과 공휴일을 빼고 하루씩 풀어 올린다. 반차는 하루만.
+const nextDay = d => { const x = new Date(d + 'T12:00'); x.setDate(x.getDate() + 1); return x.toLocaleDateString('sv-SE'); };
+const offDay = d => D.holidays[d] || ([0, 6].includes(new Date(d + 'T00:00').getDay()) ? wd(d) + '요일' : ''), halfOf = x => /반차/.test(x.type || '');
+const mdSay = (d, prev) => { const [y, m, n] = d.split('-').map(Number); return (y === +(prev || today()).slice(0, 4) ? '' : y + '년 ') + (prev && prev.slice(0, 7) === d.slice(0, 7) ? '' : m + '월 ') + n + '일'; };
+const leaveSpan = x => { if (!x.day || halfOf(x) || !x.to || x.to === x.day) return x.day ? [x.day] : []; const l = []; for (let d = x.day, i = 0; d <= x.to && i < 366; d = nextDay(d), i++) if (!offDay(d)) l.push(d); return l; };
+const leaveList = () => ldays().flatMap(x => leaveSpan(x).filter(d => !offDay(d)).map(day => ({ day, type: x.type || '연차' })));
+// 한 줄의 문제: bad면 올릴 수 없고, 아니면 알리기만 한다
+function leaveNote(j) {
+  const x = ldays()[j], no = m => ({ bad: true, m }); if (!x?.day) return null;
+  const range = x.to && !halfOf(x) && x.to !== x.day; if (range && x.to < x.day) return no('마지막 날이 첫날보다 빠릅니다.');
+  if (!range && offDay(x.day)) return no(`${mdSay(x.day)}은 ${offDay(x.day)}입니다. 휴가로 넣을 수 없습니다.`);
+  const l = leaveSpan(x); if (!l.length) return no('이 기간에는 근무일이 없습니다.');
+  const same = l.find(d => ldays().some((y, i) => i !== j && leaveSpan(y).includes(d))); if (same) return no(`${mdSay(same)}이 두 번 들어 있습니다.`);
+  const h = LEAVE[x.type || '연차'][1], had = l.filter(d => h + D.cal.filter(c => c.email === D.me && c.day === d).reduce((t, c) => t + Number(c.hours), 0) > 8); if (had.length) return no(`${had.length > 3 ? mdSay(had[0]) + ' 등 ' + had.length + '일' : had.map(d => mdSay(d)).join(', ')}에 이미 신청한 휴가가 있습니다.`);
+  const say = []; if (range) { let all = 0; for (let d = x.day; d <= x.to && all < 366; d = nextDay(d)) all++; say.push(`${l.length}일${all > l.length ? ` (주말·공휴일 ${all - l.length}일 제외)` : ''}`); } if (x.day < today()) say.push('지난 날짜입니다.');
+  return say.length ? { warn: x.day < today(), m: say.join('. ').replace(/\.\./g, '.') } : null;
+}
+const noteHtml = j => { const n = leaveNote(j); return n ? `<span class="${n.bad || n.warn ? 'err' : ''}">${esc(n.m)}</span>` : ''; };
+// 해마다 쓰는 날과 남는 날
+const leaveSum = () => { const l = leaveList().filter(x => LEAVE[x.type][0] === '연차'), by = {}; l.forEach(x => by[x.day.slice(0, 4)] = (by[x.day.slice(0, 4)] || 0) + LEAVE[x.type][1] / 8); return Object.entries(by).sort().map(([y, d]) => { const u = leaveUse(D.me, y); return { y, d, left: u.total === null ? null : u.total - u.used - d }; }); };
 const leaveAfter = () => {
-  if (me().no_leave) return '';
-  const l = ldays().filter(x => x.day), y = l[0]?.day.slice(0, 4) || LY(), u = leaveUse(D.me, y), d = l.filter(x => x.day.startsWith(y) && LEAVE[x.type || '연차'][0] === '연차').reduce((s, x) => s + LEAVE[x.type || '연차'][1] / 8, 0);
-  return !l.length ? '' : !d ? '이번 신청은 연차에서 빠지지 않습니다.' : u.total === null ? `이번 신청 ${n1(d)}일` : `이번 신청 ${n1(d)}일, 신청 후 ${n1(u.total - u.used - d)}일 남음${u.total - u.used - d < 0 ? ' (연차 초과)' : ''}`;
+  if (me().no_leave || !leaveList().length) return ''; const s = leaveSum(); if (!s.length) return '이번 신청은 연차에서 빠지지 않습니다.';
+  return s.map(({ y, d, left }) => `${s.length > 1 ? y + '년 ' : '이번 신청 '}${n1(d)}일${left === null ? (s.length > 1 || y !== today().slice(0, 4) ? ` (${y}년 연차는 아직 확정 전)` : '') : `, 신청 후 ${n1(left)}일 남음${left < 0 ? ' (연차 초과)' : ''}`}`).join(' / ');
 };
+// 올린 휴가를 짧게: 12월 28일~29일 연차 2일. 오전·오후 반차는 제목에만 적혀 있다(캘린더 기록도 제목을 읽으므로 올릴 때의 제목 모양은 바꾸지 않는다)
+function leaveSay(d) {
+  const name = l => Number(l.hours) >= 8 ? l.kind : new RegExp(l.day + ' (오[전후] 반차)').exec(d.title)?.[1] || `${l.kind} ${Number(l.hours)}시간`, out = [];
+  for (const l of [...d.leave_days].sort((a, b) => a.day < b.day ? -1 : 1)) {
+    const z = out.at(-1), n = name(l); let near = z && z.n === n && Number(l.hours) >= 8; if (near) for (let x = nextDay(z.to), i = 0; x < l.day; x = nextDay(x)) if (!offDay(x) || ++i > 15) { near = false; break; }
+    if (near) { z.to = l.day; z.c++; } else out.push({ n, from: l.day, to: l.day, c: 1 });
+  }
+  return out.map(z => `${mdSay(z.from)}${z.c > 1 ? '~' + mdSay(z.to, z.from) : ''} ${z.n}${z.c > 1 ? ' ' + z.c + '일' : ''}`).join(', ');
+}
+const ownLeave = d => d.kind === 'leave' && d.leave_days.length && /^휴가 (신청|기록|등록)?\s*\(/.test(d.title), titleOf = d => ownLeave(d) ? `휴가 신청 (${M(d.drafter).name}) ${leaveSay(d)}` : d.title;
 const leaveTable = (l, none) => `<div class="tw" tabindex="0" role="region" aria-label="휴가 발생과 사용 내역"><table class="lvt"><thead><tr><th>날짜</th><th>내용</th><th class="n">일수</th><th class="n">잔여</th></tr></thead><tbody>${l.map(r => `<tr><td><span class="nb">${esc(r.day)}</span></td><td>${r.doc && D.docs.some(d => d.id === r.doc) ? `<button type="button" class="ln2" data-open="${r.doc}">${esc(r.what)}</button>` : esc(r.what)}${r.note ? `<br><small>${esc(r.note)}</small>` : ''}</td><td class="n">${r.d ? sg(r.d) : '-'}</td><td class="n">${none ? '-' : n1(r.left) + '일'}</td></tr>`).join('')}</tbody></table></div>`;
 // 연차 부여: 시스템이 입사일로 계산해 올리고, 경영지원이 줄마다 확정한다. 확정한 뒤의 수정은 차이만큼 조정 줄로 남는다.
 const G = { mode: '입사일', v: {}, a: {}, who: '', check: '', bad: '' };
@@ -416,7 +445,7 @@ const V = {
     return `<div class="top"><h2>${src ? '정정 기안' : '새로 기안하기'}</h2></div>${src ? `<p class="note">${esc(src.doc_no)} 「${esc(src.title)}」을 정정합니다. 원문은 그대로 남고, 이 문서의 결재가 끝나면 원문에 정정되었다고 표시됩니다. 원문에서 아직 이체하지 않은 건은 이 문서가 올라가는 때부터 이체가 보류됩니다. <button type="button" data-noamend>정정 그만두기</button></p>` : ''}<div class="kinds">${Object.entries(PICK).map(([a, b]) => `<button data-kind="${a}" aria-pressed="${a === kind}" ${src && a !== kind ? 'disabled' : ''}>${b}</button>`).join('')}</div>
     <div class="err" id="errs" role="alert" ${errs.length ? '' : 'hidden'}>${errBox()}</div>
     ${kind === 'leave' ? leaveTop() : ''}<form class="form" id="form" novalidate>${s('company', '회사', D.companies.map(c => [c.code, c.name]), co())}${kind === 'leave' ? '' : i('title', '제목')}
-    ${kind === 'leave' ? `<div class="full"><b>휴가 날짜</b>${ldays().map((x, j) => `<div class="it"><label for="ld_${j}_day">날짜<input id="ld_${j}_day" type="date" value="${esc(x.day ?? '')}"></label><label for="ld_${j}_type">종류<select id="ld_${j}_type">${Object.keys(LEAVE).map(k => `<option ${x.type === k ? 'selected' : ''}>${k}</option>`).join('')}</select></label>${j ? `<button type="button" data-rmday="${j}">이 날짜 빼기</button>` : ''}</div>`).join('')}<button type="button" data-addday>날짜 추가</button><p class="after" id="after" role="status">${esc(leaveAfter())}</p></div>` : ''}
+    ${kind === 'leave' ? `<div class="full"><b>휴가 날짜</b>${ldays().map((x, j) => `<div class="it"><label for="ld_${j}_day">첫날<input id="ld_${j}_day" type="date" value="${esc(x.day ?? '')}" aria-describedby="ldn_${j}"></label><label for="ld_${j}_to">마지막 날 (하루면 비워 둠)<input id="ld_${j}_to" type="date" value="${halfOf(x) ? '' : esc(x.to ?? '')}" min="${esc(x.day ?? '')}" ${halfOf(x) ? 'disabled' : ''} aria-describedby="ldn_${j}"></label><label for="ld_${j}_type">종류<select id="ld_${j}_type">${Object.keys(LEAVE).map(k => `<option ${x.type === k ? 'selected' : ''}>${k}</option>`).join('')}</select></label>${j ? `<button type="button" data-rmday="${j}">이 날짜 빼기</button>` : ''}<p class="ldn" id="ldn_${j}" role="status">${noteHtml(j)}</p></div>`).join('')}<small>기간으로 고르면 주말과 공휴일은 빼고 넣습니다.</small><button type="button" data-addday>다른 날짜 추가</button><p class="after" id="after" role="status">${esc(leaveAfter())}</p></div>` : ''}
     ${kind === 'leave' ? '' : s('project', `귀속 프로젝트·브랜드${pay ? '' : ' (선택)'}`, [['', '선택하세요'], ['none', '공통 (귀속 없음)'], ...pj.map(x => [String(x.id), x.kind + ' · ' + x.name])], F.project || '') + (!F.pnew ? '<div class="full"><button type="button" class="lk" data-pnew="1">목록에 없으면 새로 더하기</button></div>' : `<div class="full grp"><small>더한 이름은 ${esc(CO(co()))}의 모든 직원이 고를 수 있습니다.</small><div class="act"><select id="pkind" aria-label="귀속 종류"><option ${F.pkind === '브랜드' ? '' : 'selected'}>프로젝트</option><option ${F.pkind === '브랜드' ? 'selected' : ''}>브랜드</option></select><input id="pname" aria-label="새 프로젝트나 브랜드 이름" placeholder="새 프로젝트나 브랜드 이름" maxlength="60" value="${v('pname')}"><button type="button" data-addproject>목록에 더하기</button><button type="button" data-pnew="">닫기</button></div></div>`)}
     ${pay ? s('account', '계정과목', ['선택하세요', ...ACC], F.account) + s('how', '결제 방법', [kind === 'exp' ? '개인 선지출' : '계좌이체', '법인카드'], method()) + `<div class="full"><b>지급 내역</b>${items().map((x, j) => `<div class="it">${[['payee', '받는 곳'], ['amount', '금액(원)'], ...(card ? [] : [['bank', '입금 계좌(은행, 번호, 예금주)'], ['due', '송금 기한']])].map(([n, l]) => `<label for="it_${j}_${n}">${l}<input id="it_${j}_${n}" type="${n === 'due' ? 'date' : 'text'}" ${n === 'amount' ? 'inputmode="numeric"' : n === 'payee' ? 'list="payees"' : ''} autocomplete="off" value="${esc(x[n] ?? '')}" ${n === 'amount' ? `placeholder="예: 3,000,000 또는 300만원" aria-describedby="hint_${j}"` : ''}>${n === 'amount' ? `<small id="hint_${j}" role="status">${hint(x.amount)}</small>` : ''}</label>`).join('')}${j ? `<button type="button" data-rmitem="${j}">이 줄 빼기</button>` : ''}</div>`).join('')}${salary() ? '<small>급여는 받는 곳에 「급여」라고 쓰고 회사 총액 한 줄만 적습니다. 개인별 명세는 첨부로 넣으십시오.</small>' : '<button type="button" data-additem>받는 곳 추가</button>'}<p class="tot" id="tot" role="status">${totSay()}</p><datalist id="payees">${payees.map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>` : ''}
     ${kind === 'pay' || kind === 'gen' ? i('goal', '목적') : ''}<label class="full" for="body">${kind === 'leave' ? '사유' : '내용'}<textarea id="body" rows="4" ${kind === 'leave' ? '' : 'aria-describedby="tabhelp"'}>${v('body')}</textarea>${kind === 'leave' ? '' : '<small id="tabhelp">표가 필요하면 엑셀이나 구글 시트에서 복사해 위 칸에 붙여 넣으십시오.</small>'}</label>${kind === 'leave' ? '' : `<div class="full" id="tabprev">${tablePrev()}</div>`}${src ? i('note', '정정 사유') : kind === 'pay' || kind === 'gen' ? i('note', '특이사항 (선택)') : ''}
@@ -441,7 +470,7 @@ const V = {
   old() {
     if (O.doc) { const d = O.doc, cut = (d.body || '').lastIndexOf('관련 문서: '), rel = cut >= 0 ? d.body.slice(cut + 7).split(/, (?=\S+-\d{8}-\d+ )/).map(x => /^(\S+-\d{8}-\d+) (.*)$/s.exec(x.trim())).filter(Boolean) : [];
       const act = a => a.decision === '반려' ? '반려' : a.name === d.drafter && a === d.line[0] ? '기안' : a.decision === '결재' ? (a.role === '처리' ? '처리' : '승인') : a.decision || '결재 전';
-      return `<button data-oldback>목록으로</button>${docHead([d.form, d.company && !/WK|PP|DX/.test(d.form || '') && CO(d.company)], d.title, [d.doc_no, d.drafted, [d.drafter, d.dept].filter(Boolean).join(' '), d.status], d.amount)}
+      return `<div class="bar1"><button data-oldback>목록으로</button><button data-print>인쇄·PDF 저장</button></div>${docHead([d.form, d.company && !/WK|PP|DX/.test(d.form || '') && CO(d.company)], d.title, [d.doc_no, d.drafted, [d.drafter, d.dept].filter(Boolean).join(' '), d.status], d.amount)}
       <article class="paper">${stamps(d.line.map(a => ({ act: act(a), name: a.name, at: (a.at || '').slice(0, 16), cls: act(a) === '반려' ? 'now' : a.decision ? 'did' : '' })))}<div class="body">${d.view ? Paper.draw(d.view) : `<p style="white-space:pre-wrap">${esc(d.body)}</p>`}</div></article>
       ${rel.length ? `<section class="sec"><h3>관련 문서</h3>${rel.map(x => `<button class="doc" data-rel="${esc(x[1])}"><strong>${esc(x[2])}</strong><span></span><small>${esc(x[1])}</small></button>`).join('')}</section>` : ''}
       ${d.files.length ? `<section class="sec"><h3>첨부 ${d.files.length}개</h3>${d.files.map((f, j) => fileRow(f.name, f.size, `data-oldfile="${j}"`)).join('')}</section>` : ''}
@@ -488,13 +517,13 @@ const V = {
     if (d.project) r.push(['귀속', d.project]);
     if (ccs(d).length) r.push(['참조', ccs(d).map(e => M(e).name).join(', ')]);
     if (d.payments.length) r.push(...(d.account ? [['계정과목', d.account]] : []), ['결제 방법', d.pay_method]);
-    if (d.kind === 'leave') { r.push(['날짜', d.leave_days.map(l => `${l.day} ${l.kind}${Number(l.hours) < 8 ? ' ' + Number(l.hours) + '시간' : ''}`).join(', ')]); const u = leaveUse(d.drafter); if (u.total !== null && !M(d.drafter).no_leave) r.push(['남은 연차', (u.total - u.used) + '일' + (u.used > u.total ? ' (초과)' : '')]); }
+    if (d.kind === 'leave') { r.push(['날짜', d.leave_days.map(l => `${l.day} (${wd(l.day)}) ${Number(l.hours) < 8 ? new RegExp(l.day + ' (오[전후] 반차)').exec(d.title)?.[1] || l.kind + ' ' + Number(l.hours) + '시간' : l.kind}`).join('\n')]); const u = leaveUse(d.drafter); if (u.total !== null && !M(d.drafter).no_leave) r.push(['남은 연차', (u.total - u.used) + '일' + (u.used > u.total ? ' (초과)' : '')]); }
     for (const [l, k] of [['목적', 'goal'], ['내용', 'body'], ['특이사항', 'note']]) if (d[k] && !(k === 'body' && d.view)) r.push([l, d[k]]);
     if (d.seal) r.push(['지문', d.seal.slice(0, 16)]);
     if (d.secret) r.push(['공개 범위', d.payments.length ? '비공개 (기안자, 결재선, 참조자, 경영지원)' : '비공개 (기안자, 결재선, 참조자)']);
-    return `<button data-back>목록으로</button>${docHead([KIND[kindOf(d)] + (d.amends ? ' 정정' : ''), CO(d.company)], d.title, [d.doc_no, kst(d.created_at), [M(d.drafter).name, M(d.drafter).dept].filter(Boolean).join(' '), d.status], total(d))}${d.amends ? `<p class="note">이 문서는 ${src ? `<button data-open="${src.id}">${esc(src.doc_no)}</button>` : '앞선 문서'}를 정정하는 문서입니다.</p>` : ''}${fx ? `<p class="note">이 문서는 <button data-open="${fx.id}">${esc(fx.doc_no)}</button>로 정정${fx.status === '완료' ? '되었습니다. 이 문서에서 아직 이체하지 않은 건은 이체하지 않습니다.' : ' 결재가 진행 중입니다. 끝날 때까지 남은 이체를 보류합니다.'}</p>` : ''}${d.status === '반려' && no ? `<div class="note" id="why"><b>${esc(M(no.actor).name)}님이 반려했습니다</b> <small>${esc(kstm(no.at))}</small><p style="white-space:pre-wrap">${esc(no.note || '적은 사유가 없습니다.')}</p></div>` : ''}<article class="paper">${stamps([{ act: '기안', name: M(d.drafter).name, at: kstm(d.created_at), cls: 'did' }, ...d.approvers.map(a => { const now = d.status === '진행' && a.seq === d.step; return { act: a.decision || (now ? a.role + ' 차례' : a.role + ' 예정'), name: M(a.email).name, at: a.decided_at ? kstm(a.decided_at) : '', cls: now || ['반려', '반대'].includes(a.decision) ? 'now' : a.decision ? 'did' : '' }; })])}
-    <div class="body"><div class="fm">${r.map(([a, b]) => String(b).includes('\t') ? `<dl class="fr"><div style="grid-template-columns:minmax(0,1fr);gap:4px"><dt>${a}</dt><dd>${withTables(b)}</dd></div></dl>` : `<dl class="fr"><div><dt>${a}</dt><dd style="white-space:pre-wrap">${esc(b)}</dd></div></dl>`).join('')}</div>${d.view ? `<div style="margin-top:26px">${Paper.draw(d.view)}</div>` : ''}</div>
-    ${d.payments.length ? `<section class="sec pays"><h3>지급 내역 ${d.payments.length}건</h3>${d.payments.map(p => `<div class="pay"><span><strong>${esc(p.payee)}</strong><small>${isCard(d) ? '법인카드 결제' : esc(p.bank) + ', ' + nd(p.due) + '까지'}</small></span><b>${won(p.amount)}</b>${isCard(d) ? '' : p.paid_at ? '<span class="st">이체 완료</span>' : fx ? '<span class="st on">정정 문서 확인</span>' : me().role === 'support' && d.status === '완료' ? `<button class="go" data-paid="${p.id}">${armed === String(p.id) ? '한 번 더 누르면 확정 (되돌릴 수 없음)' : '이체 완료'}</button>` : d.status === '완료' ? '<span class="st on">이체 전</span>' : ''}</div>`).join('')}</section>` : ''}</article>
+    return `<div class="bar1"><button data-back>목록으로</button><button data-print>인쇄·PDF 저장</button></div>${docHead([KIND[kindOf(d)] + (d.amends ? ' 정정' : ''), CO(d.company)], titleOf(d), [d.doc_no, kst(d.created_at), [M(d.drafter).name, M(d.drafter).dept].filter(Boolean).join(' '), d.status], total(d))}${d.amends ? `<p class="note">이 문서는 ${src ? `<button data-open="${src.id}">${esc(src.doc_no)}</button>` : '앞선 문서'}를 정정하는 문서입니다.</p>` : ''}${fx ? `<p class="note">이 문서는 <button data-open="${fx.id}">${esc(fx.doc_no)}</button>로 정정${fx.status === '완료' ? '되었습니다. 이 문서에서 아직 이체하지 않은 건은 이체하지 않습니다.' : ' 결재가 진행 중입니다. 끝날 때까지 남은 이체를 보류합니다.'}</p>` : ''}${d.status === '반려' && no ? `<div class="note" id="why"><b>${esc(M(no.actor).name)}님이 반려했습니다</b> <small>${esc(kstm(no.at))}</small><p style="white-space:pre-wrap">${esc(no.note || '적은 사유가 없습니다.')}</p></div>` : ''}<article class="paper">${stamps([{ act: '기안', name: M(d.drafter).name, at: kstm(d.created_at), cls: 'did' }, ...d.approvers.map(a => { const now = d.status === '진행' && a.seq === d.step; return { act: a.decision || (now ? a.role + ' 차례' : a.role + ' 예정'), name: M(a.email).name, at: a.decided_at ? kstm(a.decided_at) : '', cls: now || ['반려', '반대'].includes(a.decision) ? 'now' : a.decision ? 'did' : '' }; })])}
+    ${d.payments.length ? `<section class="sec pays"><h3>지급 내역 ${d.payments.length}건</h3>${d.payments.map(p => `<div class="pay"><span><strong>${esc(p.payee)}</strong><small>${isCard(d) ? '법인카드 결제' : esc(p.bank) + ', ' + nd(p.due) + '까지'}</small></span><b>${won(p.amount)}</b>${isCard(d) ? '' : p.paid_at ? '<span class="st">이체 완료</span>' : fx ? '<span class="st on">정정 문서 확인</span>' : me().role === 'support' && d.status === '완료' ? `<button class="go" data-paid="${p.id}">${armed === String(p.id) ? '한 번 더 누르면 확정 (되돌릴 수 없음)' : '이체 완료'}</button>` : d.status === '완료' ? '<span class="st on">이체 전</span>' : ''}</div>`).join('')}</section>` : ''}
+    <div class="body"><div class="fm">${r.map(([a, b]) => String(b).includes('\t') ? `<dl class="fr"><div style="grid-template-columns:minmax(0,1fr);gap:4px"><dt>${a}</dt><dd>${withTables(b)}</dd></div></dl>` : `<dl class="fr"><div><dt>${a}</dt><dd style="white-space:pre-wrap">${esc(b)}</dd></div></dl>`).join('')}</div>${d.view ? `<div style="margin-top:26px">${Paper.draw(d.view)}</div>` : ''}</div></article>
     ${d.files.length ? `<section class="sec"><h3>첨부 ${d.files.length}개</h3>${d.files.map(f => fileRow(f.name, f.size ? size(f.size) : '', `data-file="${esc(f.path)}"`)).join('')}</section>` : ''}
     ${mine(d) ? '' : `<div class="act"><textarea id="memo" rows="1" aria-label="의견" placeholder="의견">${esc(W[d.id] || '')}</textarea><button data-comment>의견 남기기</button></div>`}
     <div class="act">${canRecall ? `<button data-recall ${armed === 'recall' ? 'class="go"' : ''}>${armed === 'recall' ? '한 번 더 누르면 회수 (되돌릴 수 없음)' : d.kind === 'leave' ? '휴가 회수' : '기안 회수'}${armed === 'recall' || d.drafter === D.me && !gone ? '' : ' (위 칸에 사유)'}</button>` : ''}${d.drafter === D.me && d.kind !== 'leave' ? '<button data-copy>복사해서 새로 기안</button>' : ''}${d.drafter === D.me && d.kind !== 'leave' && d.status === '완료' && !fx ? '<button data-amend>정정 기안</button>' : ''}${d.seal ? '<button data-check>올린 때와 같은지 확인</button>' : ''}</div>
@@ -520,6 +549,13 @@ addEventListener('popstate', async e => {
   try { if (need) await run(async () => { if (p.tab === 'bank') await bankLoad(); else if (p.old) O.doc = await rpc('old_doc', { p_id: p.old }); else await easyLoad(); go(); }); else { go(); draw(); } } finally { moving = false; }
   scrollTo(0, y);
 });
+// 글 속의 주소를 누를 수 있게 한다. 보이는 글자가 곧 열리는 주소다
+function links() {
+  document.querySelectorAll('.paper, .lg em, #why').forEach(root => { const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), l = []; while (w.nextNode()) if (/https?:\/\//.test(w.currentNode.data) && !w.currentNode.parentElement.closest('a,button,textarea')) l.push(w.currentNode);
+    l.forEach(n => n.replaceWith(...n.data.split(/(https?:\/\/[^\s<>"'「」]+[^\s<>"'「」.,;:!?)\]}가-힣])/).map((x, i) => { if (!(i % 2)) return x; const a = document.createElement('a'); a.href = x; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = x; return a; }))); });
+}
+const head = () => { const h = document.querySelector('#app h2'); if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); } }; // 화면이 바뀌면 키보드와 화면 읽기가 제목에서 이어지게 한다
+const goField = q => { const t = document.querySelector(q); t?.focus(); t?.scrollIntoView({ block: 'center' }); };
 function tabs() {
   if (open && !D.docs.some(d => d.id === open)) open = null;
   const n = D.docs.filter(mine).length, t = [['box', '결재함'], ['new', '기안하기'], ...(staff() ? [['lv', '관리자']] : more().length ? [[more()[0][0], '관리']] : [])], at = tab === 'new' ? 'new' : inAdm() && !open ? 'lv' : inMore() && !open ? more()[0][0] : 'box';
@@ -528,7 +564,8 @@ function tabs() {
 }
 function draw() {
   tabs(); if (tab === 'new') keep(); mark();
-  $('app').innerHTML = open ? V.doc() : V[tab](); if (tab === 'new' && !open) marks(); grow(); pics();
+  $('app').innerHTML = open ? V.doc() : V[tab](); if (tab === 'new' && !open) marks(); grow(); links(); pics();
+  const mn = document.querySelector('#app [aria-label$="메뉴"]'), on = mn?.querySelector('[aria-pressed=true]'); if (on && mn.scrollWidth > mn.clientWidth) mn.scrollLeft = on.offsetLeft - mn.offsetLeft - 60;
 }
 const hint = v => !String(v ?? '').trim() ? '' : wonOf(v) ? won(wonOf(v)) : '<span class="err">금액을 읽지 못했습니다. 3,000,000이나 300만원처럼 적어 주십시오.</span>';
 const totSay = () => { const a = items().map(x => wonOf(x.amount)), bad = items().filter((x, j) => !a[j]).length; return a.length < 2 ? '' : `<span>합계 ${a.length}건${bad ? ` <small>금액이 비었거나 읽지 못한 ${bad}건은 뺐습니다</small>` : ''}</span><b>${won(a.reduce((s, x) => s + (x || 0), 0))}</b>`; };
@@ -543,12 +580,19 @@ function mended(t) {
   const left = errs.filter(e => !(e.s && t.matches(e.s))); if (left.length === errs.length) return;
   errs = left; t.removeAttribute('aria-invalid'); if ($('errs')) { $('errs').innerHTML = errBox(); $('errs').hidden = !errs.length; }
 }
+// 확인 창의 휴가 줄. 지난 날짜와 연차 초과는 막지 않고 알린다(경영지원과 상의한 경우가 있다)
+function leaveLine(p, line) {
+  const s = me().no_leave ? [] : leaveSum(), old = p.leave_days.filter(l => l.day < today()), over = s.filter(x => x.left !== null && x.left < 0), n = p.leave_days.reduce((t, l) => t + l.hours / 8, 0);
+  const warn = [old.length && `지난 날짜가 ${old.length}일 들어 있습니다: ${old.slice(0, 3).map(l => mdSay(l.day)).join(', ')}${old.length > 3 ? ' 등' : ''}`, ...over.map(x => `남은 연차보다 ${n1(-x.left)}일 많습니다.`)].filter(Boolean);
+  if (!line) return warn.length ? `<div class="note err" id="lwarn">${warn.map(w => `<p>${esc(w)}</p>`).join('')}</div>` : '';
+  return `${line('휴가', esc(leaveSay(p)))}${line('일수', `${n1(n)}일`)}${me().no_leave ? '' : line('연차', esc(leaveAfter()))}`;
+}
 // 올리기 전에 금액, 받는 곳, 결재선을 한 번 더 보여 준다
 function sure(p, files) {
   const box = document.createElement('dialog'), line = (a, b) => `<div><dt>${a}</dt><dd>${b}</dd></div>`, steps = p.line.filter(x => x.role !== '참조'), cc = p.line.filter(x => x.role === '참조'), at = Date.now();
   box.className = 'sure'; box.setAttribute('aria-labelledby', 'sureh');
-  box.innerHTML = `<h2 id="sureh">이대로 올릴까요?</h2><p class="sub">올린 뒤에는 고칠 수 없습니다.</p>${p.payments.length ? `<p class="amt"><small>${p.payments.length > 1 ? `합계 ${p.payments.length}건` : '금액'}</small>${won(p.payments.reduce((s, x) => s + x.amount, 0))}</p>` : ''}<dl>
-    ${line('제목', esc(p.title))}${line('회사', esc(CO(p.company)))}${p.payments.length ? line('받는 곳', p.payments.map(x => `<span class="pp"><span>${esc(x.payee)}${x.bank && p.pay_method !== '법인카드' ? `<small>${esc(x.bank)}${x.due ? ', ' + nd(x.due) + '까지' : ''}</small>` : ''}</span>${p.payments.length > 1 ? `<b>${won(x.amount)}</b>` : ''}</span>`).join('')) : ''}
+  box.innerHTML = `<h2 id="sureh">이대로 올릴까요?</h2><p class="sub">올린 뒤에는 고칠 수 없습니다.</p>${p.payments.length ? `<p class="amt"><small>${p.payments.length > 1 ? `합계 ${p.payments.length}건` : '금액'}</small>${won(p.payments.reduce((s, x) => s + x.amount, 0))}</p>` : ''}${p.kind === 'leave' ? leaveLine(p) : ''}<dl>
+    ${p.kind === 'leave' ? leaveLine(p, line) : line('제목', esc(p.title))}${line('회사', esc(CO(p.company)))}${p.payments.length ? line('받는 곳', p.payments.map(x => `<span class="pp"><span>${esc(x.payee)}${x.bank && p.pay_method !== '법인카드' ? `<small>${esc(x.bank)}${x.due ? ', ' + nd(x.due) + '까지' : ''}</small>` : ''}</span>${p.payments.length > 1 ? `<b>${won(x.amount)}</b>` : ''}</span>`).join('')) : ''}
     ${line('결재선', steps.map(x => esc(M(x.email).name) + (x.role === '합의' ? '(합의)' : '')).join(' → ') || '없음')}${cc.length ? line('참조', cc.map(x => esc(M(x.email).name)).join(', ')) : ''}${line('첨부', files.length ? files.length + '개' : '없음')}${p.secret ? line('공개 범위', '비공개') : ''}</dl><div class="act"><button data-x>고치기</button><button class="go" data-y>결재 올리기</button></div>`;
   $('toast').textContent = ''; document.body.append(box); box.showModal(); box.querySelector('[data-y]').focus();
   return new Promise(res => {
@@ -562,11 +606,9 @@ async function submit() {
   const pay = paying(), card = method() === '법인카드', slots = lineNow(), line = filled(slots), steps = line.filter(x => x.role !== '참조'), end = steps.at(-1), err = [], e = { push: (m, s) => err.push({ m, s }) }, files = F.files || [], fin = D.final[co()];
   const p = { kind: kind === 'gen' ? 'pay' : kind, company: co(), title: (F.title || '').trim(), goal: F.goal, body: F.body, note: F.note, secret: !!F.secret || salary(), line, payments: [], leave_days: [] };
   if (kind === 'leave') {
-    p.leave_days = ldays().filter(x => x.day).map(x => ({ day: x.day, kind: LEAVE[x.type][0], hours: LEAVE[x.type][1] }));
-    ldays().forEach((x, j) => { if (!x.day) e.push(ldays().length > 1 ? `휴가 날짜 ${j + 1}번째` : '휴가 날짜', `#ld_${j}_day`); });
-    if (new Set(p.leave_days.map(x => x.day)).size !== p.leave_days.length) e.push('같은 날짜가 두 번 들어 있습니다');
-    if (p.leave_days.some(x => [0, 6].includes(new Date(x.day + 'T00:00').getDay()) || D.holidays[x.day])) e.push('주말과 공휴일은 휴가로 넣을 수 없습니다');
-    p.title = `휴가 신청 (${me().name}) ${ldays().map(x => (x.day || '') + ' ' + x.type).join(', ')}`;
+    p.leave_days = leaveList().map(x => ({ day: x.day, kind: LEAVE[x.type][0], hours: LEAVE[x.type][1] }));
+    ldays().forEach((x, j) => { const n = leaveNote(j); if (!x.day) e.push(ldays().length > 1 ? `휴가 날짜 ${j + 1}번째` : '휴가 날짜', `#ld_${j}_day`); else if (n?.bad) e.push(n.m, `#ld_${j}_${/마지막/.test(n.m) ? 'to' : 'day'}`); });
+    p.title = `휴가 신청 (${me().name}) ${ldays().map(x => { const l = leaveSpan(x); return (l.length > 1 ? l[0] + '~' + l.at(-1) : l[0] || '') + ' ' + (x.type || '연차'); }).join(', ')}`;
   } else if (!p.title) e.push('제목', '#title');
   if (kind !== 'leave') { if (F.project === 'none') p.no_project = true; else if (F.project) p.project_id = +F.project; if (pay && !F.project) e.push('귀속 프로젝트·브랜드 (해당이 없으면 공통)', '#project'); }
   if (F.amends) { p.amends = F.amends; if (!p.note?.trim()) e.push('정정 사유', '#note'); }
@@ -609,7 +651,8 @@ document.addEventListener('input', e => { const g = e.target.dataset, k = g.gd |
 document.addEventListener('input', e => { if (e.target.id === 'memo' && open) { memoKeep(open, e.target.value); grow(); if (e.target.getAttribute('aria-invalid')) { e.target.removeAttribute('aria-invalid'); $('toast').textContent = ''; } } });
 document.addEventListener('toggle', e => { if (e.target.id === 'holbox') holOpen = e.target.open; }, true);
 document.addEventListener('focusout', e => { const k = e.target.dataset?.gj; if (!k || (M(k).joined || '') === e.target.value || !e.target.validity.valid) return; run(() => rpc('set_joined', { p_email: k, p_day: e.target.value || null }), `${M(k).name}님의 입사일을 저장했습니다.`); });
-document.addEventListener('input', e => { if (e.target.closest('#form')) { field(e.target); mended(e.target); sums(e.target); keep(); if (e.target.id === 'body' && $('tabprev')) $('tabprev').innerHTML = tablePrev(); if ($('after')) $('after').textContent = leaveAfter(); } });
+document.addEventListener('input', e => { if (e.target.closest('#form')) { field(e.target); mended(e.target); sums(e.target); keep(); if (e.target.id === 'body' && $('tabprev')) $('tabprev').innerHTML = tablePrev(); leaveLive(e.target); } });
+function leaveLive(t) { if (!$('after')) return; $('after').textContent = leaveAfter(); ldays().forEach((x, j) => { const n = $('ldn_' + j), to = $(`ld_${j}_to`); if (n) n.innerHTML = noteHtml(j); if (to) { to.min = x.day || ''; to.disabled = halfOf(x); if (halfOf(x)) to.value = ''; else if (to !== t && to.value !== (x.to || '')) to.value = x.to || ''; } }); }
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'oldfile' && t.files[0]) return run(async () => { let a; try { a = JSON.parse(await t.files[0].text()); } catch { throw new Error('JSON 파일이 아닙니다.'); } if (!Array.isArray(a)) throw new Error('문서 목록이 아닙니다.'); let n = 0; for (let i = 0; i < a.length; i += 200) n += await rpc(a[0]?.view ? 'import_views' : 'import_old', { p: a.slice(i, i + 200) }); say(`${a.length}건 가운데 ${n}건을 넣었습니다. 나머지는 이미 있던 문서입니다.`); });
@@ -637,13 +680,18 @@ document.addEventListener('submit', e => {
   else if (e.target.id === 'oldfind') { O.q = $('oq').value; O.year = $('oy')?.value || ''; O.page = 0; run(async () => { await (C.ask && /\S\s+\S/.test(O.q) ? askLoad : easyLoad)(); O.doc = null; open = null; tab = 'old'; }).then(ok => ok && scrollTo(0, 0)); }
   else if (e.target.id === 'recform') { const [k, h] = LEAVE[$('r_type').value]; run(() => rpc('record_leave', { p: { email: $('r_email').value, note: $('r_note').value, leave_days: $('r_day').value ? [{ day: $('r_day').value, kind: k, hours: h }] : [] } }).then(calendar), '휴가를 넣었습니다.'); }
   else if (e.target.id === 'holform') run(() => { if (!$('h_day').value || !$('h_name').value.trim()) throw new Error('날짜와 이름을 적어 주십시오.'); return rpc('set_holiday', { p_day: $('h_day').value, p_name: $('h_name').value }); }, '공휴일을 더했습니다.');
+  else if (M($('m_email').value).active && $('m_active').value === 'false' && !twice(e.target.querySelector('.go'), `${$('m_name').value}님 사용 중지 확정`)) return;
   else run(async () => { await rpc('save_member', { p: { email: $('m_email').value, name: $('m_name').value, company: $('m_company').value, dept: $('m_dept').value, joined: $('m_joined').value, role: $('m_role').value, active: $('m_active').value === 'true' } }); tab = 'mem'; }, '저장했습니다.');
 });
+// 끄거나 빼는 일은 두 번 눌러 확정한다. 다른 단추를 누르면 원래 글자로 돌아간다
+let hold = null; const letgo = () => { if (hold) { hold.b.innerHTML = hold.html; hold.b.classList.remove('sureb'); hold = null; } };
+const twice = (b, text) => { if (hold?.b === b) { if (Date.now() - hold.at < 500) return false; letgo(); return true; } letgo(); hold = { b, html: b.innerHTML, at: Date.now() }; b.textContent = text; b.classList.add('sureb'); say('한 번 더 누르면 바뀝니다.'); return false; };
 document.addEventListener('click', async e => {
-  const b = e.target.closest('button'); if (!b || busy) return; const s = b.dataset, d = D?.docs.find(x => x.id === open), memo = () => $('memo').value;
+  const b = e.target.closest('button'); if (!b || busy) return; if (hold && hold.b !== b) letgo(); const s = b.dataset, d = D?.docs.find(x => x.id === open), memo = () => $('memo').value;
   if ((s.open || s.old || s.bold || 'askopen' in s) && !open && !(tab === 'old' && O.doc)) ret = scrollY; // 목록으로 돌아올 때 보던 자리
   if (!('ok' in s || 'okno' in s || s.paid)) armed = armed === 'ok' || !('recall' in s) && armed === 'recall' ? '' : armed; if (s.tab || s.open || s.old || s.kind) just = null;
   if ('again' in s) return location.reload();
+  if ('print' in s) { const t = document.title, x = open ? d : O.doc; document.title = [x?.doc_no, x && (open ? titleOf(x) : x.title)].filter(Boolean).join(' ').replace(/[\\/:*?"<>|]/g, ' ').slice(0, 120) || t; print(); document.title = t; return; }
   if ('out' in s) { await db.auth.signOut({ scope: 'local' }); return location.reload(); }
   const redo = () => { $('decide').outerHTML = decideBar(d); grow(); document.querySelector('[data-ok]').focus({ preventScroll: true }); };
   if ('okno' in s) { armed = ''; return redo(); }
@@ -651,8 +699,8 @@ document.addEventListener('click', async e => {
   if ('ok' in s || 'no' in s) {
     const yes = 'ok' in s, agree = turn(d).role === '합의'; if (yes && Date.now() - armedAt < 500) return; // 잇달아 두 번 눌린 것은 확정으로 보지 않는다
     if (!yes && !memo().trim()) { const m = $('memo'); m.setAttribute('aria-invalid', 'true'); m.focus(); return say(agree ? '반대하는 까닭을 의견 칸에 적어 주십시오.' : '반려 사유를 의견 칸에 적어 주십시오.'); }
-    return run(async () => { await rpc('decide', { p_doc: open, p_ok: yes, p_note: memo() }); if (yes && d.kind === 'leave') calendar(); memoKeep(d.id, ''); just = { act: yes ? agree ? '동의' : '승인' : agree ? '반대' : '반려', title: d.title }; armed = ''; open = null; tab = 'box'; O.doc = null; O.from = ''; },
-      yes ? agree ? '동의했습니다.' : '승인했습니다.' : agree ? '반대 의견을 남기고 다음 사람에게 넘겼습니다.' : '반려했습니다.').then(async ok => { if (ok) return scrollTo(0, 0); try { await load(); armed = ''; draw(); } catch { redo(); } }); // 그사이 회수되거나 처리된 문서면 단추를 거둔다
+    return run(async () => { await rpc('decide', { p_doc: open, p_ok: yes, p_note: memo() }); if (yes && d.kind === 'leave') calendar(); memoKeep(d.id, ''); just = { act: yes ? agree ? '동의' : '승인' : agree ? '반대' : '반려', title: titleOf(d) }; armed = ''; open = null; tab = 'box'; O.doc = null; O.from = ''; },
+      yes ? agree ? '동의했습니다.' : '승인했습니다.' : agree ? '반대 의견을 남기고 다음 사람에게 넘겼습니다.' : '반려했습니다.').then(async ok => { if (ok) { scrollTo(0, 0); return head(); } try { await load(); armed = ''; draw(); } catch { redo(); } }); // 그사이 회수되거나 처리된 문서면 단추를 거둔다
   }
   if ('comment' in s) return run(async () => { await rpc('add_comment', { p_doc: open, p_note: memo() }); memoKeep(d.id, ''); }, '의견을 남겼습니다.');
   if ('recall' in s && armed !== 'recall') { armed = 'recall'; armedAt = Date.now(); draw(); return document.querySelector('[data-recall]')?.focus({ preventScroll: true }); }
@@ -672,13 +720,15 @@ document.addEventListener('click', async e => {
     const old = tab === 'old' && !open, id = old ? O.doc.id : open, who = $('ccwho')?.value; if ('addcc' in s && !who) return say('참조할 사람을 골라 주십시오.');
     return run(async () => { await ('addcc' in s ? rpc('add_cc', { p_old: old, p_id: id, p_email: who }) : rpc('remove_cc', { p_cc: +s.rmcc })); if (old) O.doc = await rpc('old_doc', { p_id: id }); }, 'addcc' in s ? `${M(who).name}님이 이제 이 문서를 볼 수 있습니다.` : '참조를 뺐습니다.');
   }
-  if (s.mcp) { const m = M(s.mcp); return run(() => rpc('set_mcp', { p_email: s.mcp, p_on: !m.mcp }), `${m.name}: 클로드 연결을 ${m.mcp ? '껐습니다.' : '켰습니다.'}`); }
+  if (s.mcp) { const m = M(s.mcp); if (m.mcp && !twice(b, m.name + ' 끄기 확정')) return; return run(() => rpc('set_mcp', { p_email: s.mcp, p_on: !m.mcp }), `${m.name}: 클로드 연결을 ${m.mcp ? '껐습니다.' : '켰습니다.'}`); }
   if (s.seeall) { const m = M(s.seeall); return run(() => rpc('set_see_all', { p_email: s.seeall, p_on: !m.see_all }), `${m.name}: 새 기안 ${m.see_all ? '전체 열람을 껐습니다.' : '전체를 볼 수 있습니다.'}`); }
-  if (s.seeold) { const m = M(s.seeold); return run(() => rpc('set_see_old', { p_email: s.seeold, p_on: !m.see_old }), `${m.name}: 과거 품의 ${m.see_old ? '전체 열람을 껐습니다.' : '전체를 볼 수 있습니다.'}`); }
+  if (s.seeold) { const m = M(s.seeold); if (m.see_old && !twice(b, m.name + ' 끄기 확정')) return; return run(() => rpc('set_see_old', { p_email: s.seeold, p_on: !m.see_old }), `${m.name}: 과거 품의 ${m.see_old ? '전체 열람을 껐습니다.' : '전체를 볼 수 있습니다.'}`); }
   if ('backkey' in s) return run(async () => { backKey = await rpc('new_backup_key', {}); }, '새 열쇠를 만들었습니다.');
   if ('addproject' in s) return run(async () => { F.project = String(await rpc('add_project', { p_company: co(), p_kind: F.pkind || '프로젝트', p_name: F.pname || '' })); delete F.pname; delete F.pnew; }, '귀속 목록에 더했습니다.');
   if ('pnew' in s) { F.pnew = !!s.pnew; draw(); return $(s.pnew ? 'pname' : 'project')?.focus(); }
+  if (s.pj && !s.on && !twice(b, '사용 중지 확정')) return;
   if (s.pj) return run(() => rpc('set_project_active', { p_id: +s.pj, p_active: !!s.on }), '바꿨습니다.');
+  if (s.rmhol && !twice(b, '빼기 확정')) return;
   if (s.rmhol) return run(() => rpc('set_holiday', { p_day: s.rmhol, p_name: '' }), '공휴일에서 뺐습니다.');
   if (s.old) return run(async () => { O.doc = await rpc('old_doc', { p_id: +s.old }); }).then(() => scrollTo(0, 0));
   if ('oldback' in s) { O.doc = null; if (O.from) { tab = O.from; O.from = ''; } draw(); return scrollTo(0, ret); }
@@ -689,7 +739,7 @@ document.addEventListener('click', async e => {
   if (s.bget) return run(async () => { await rpc('bank_link', { p_id: +s.bget, p_doc: s.no, p_note: '' }); await bankLoad(); }, '이 문서의 입금으로 정했습니다.');
   if (s.bflow) return run(async () => { await rpc('set_flow', { p_doc: s.no, p_dir: s.bflow, p_due: null }); await bankLoad(); }, s.bflow === 'in' ? '받을 돈으로 옮겼습니다.' : '나간 돈으로 옮겼습니다.');
   if (s.bduesave) { const v = +$('bdue').value.replace(/[^0-9]/g, ''); if (!v) return say('받을 금액을 적어 주십시오.'); return run(async () => { await rpc('set_flow', { p_doc: s.bduesave, p_dir: 'in', p_due: v }); B.fix = ''; await bankLoad(); }, '받을 금액을 고쳤습니다.'); }
-  if (s.perm) { const m = M(s.who), on = !m[s.perm]; return run(() => rpc('set_perm', { p_email: s.who, p_key: s.perm, p_on: on }), `${m.name}: ${s.perm === 'bank' ? '품의·출금 대조를' : '귀속 관리를'} ${on ? '열었습니다.' : '닫았습니다.'}`); }
+  if (s.perm) { const m = M(s.who), on = !m[s.perm]; if (!on && !twice(b, m.name + ' 닫기 확정')) return; return run(() => rpc('set_perm', { p_email: s.who, p_key: s.perm, p_on: on }), `${m.name}: ${s.perm === 'bank' ? '품의·출금 대조를' : '귀속 관리를'} ${on ? '열었습니다.' : '닫았습니다.'}`); }
   if ('bmore' in s) { B.n += 100; return draw(); }
   if ('bsel' in s) { B.id = +s.bsel; return draw(); }
   if ('bmemo' in s) { B.memo = s.bmemo; draw(); return $('bmemo')?.focus(); }
@@ -705,7 +755,7 @@ document.addEventListener('click', async e => {
   if ('saveline' in s) { const n = $('lname').value.trim(); return n ? run(() => rpc('save_line', { p_name: n, p_line: filled(lineNow()) }), `「${n}」 결재선을 저장했습니다.`) : say('결재선 이름을 적어 주십시오.'); }
   if (s.drop) { const n = D.lines[+s.drop].name; return run(() => rpc('delete_line', { p_name: n }), `「${n}」 결재선을 지웠습니다.`); }
   if (s.load) { const l = D.lines[+s.load], ok = usable(l.line); F.line = ok.length ? ok : undefined; say(ok.length < l.line.length ? '사용이 중지된 사람을 빼고 불러왔습니다.' : `「${l.name}」 결재선을 불러왔습니다.`); return draw(); }
-  if (s.addstep) { F.line = order([...lineNow(), { email: '', role: s.addstep }]); return draw(); }
+  if (s.addstep) { F.line = order([...lineNow(), { email: '', role: s.addstep }]); draw(); return document.querySelector(`[data-who="${F.line.findLastIndex(x => !x.email && x.role === s.addstep)}"]`)?.focus({ preventScroll: true }); }
   if (s.paid) { if (armed !== s.paid) { armed = s.paid; return draw(); } armed = ''; return run(() => rpc('mark_paid', { p_payment: +s.paid }), '이체 완료로 표시했습니다.'); }
   if (s.gy) { F.gy = s.gy; G.v = {}; G.bad = ''; return draw(); }
   if (s.gmode) { G.mode = s.gmode; G.v = {}; G.bad = ''; return draw(); }
@@ -727,17 +777,17 @@ document.addEventListener('click', async e => {
   if (s.oldfile) return fromDrive(O.doc.files[+s.oldfile].name, { p_old: true, p_id: O.doc.id, p_idx: +s.oldfile });
   if (s.file) { const g = await onDrive(d.files.find(f => f.path === s.file)); if (g?.moved_at) return fromDrive(d.files.find(f => f.path === s.file).name, { p_old: false, p_id: d.files.find(f => f.path === s.file).id }); const { data, error } = await db.storage.from('files').createSignedUrl(s.file, 120); return error ? say('파일을 열지 못했습니다.') : location.assign(data.signedUrl); }
   if (s.tab) { if (locked(s.tab)) return; tab = s.tab; open = null; errs = []; feedKey = backKey = ''; armed = ''; if (tab === 'bank') { draw(); scrollTo(0, 0); return run(bankLoad); } if (tab === 'box') { try { await load(); } catch (x) { say(x.message); } } }
-  else if (s.open) open = +s.open; else if ('back' in s) { open = null; draw(); return scrollTo(0, ret); }
+  else if (s.open) open = +s.open; else if ('back' in s) { const was = open; open = null; draw(); document.querySelector(`[data-open="${was}"]`)?.focus({ preventScroll: true }); return scrollTo(0, ret); }
   else if (s.kind) { kind = s.kind; errs = []; delete F.line; delete F.how; }
   else if ('member' in s) { sub = s.member; tab = 'member'; }
   else if ('copy' in s || 'amend' in s) { kind = kindOf(d); F = { amends: 'amend' in s ? d.id : undefined, project: d.project_id ? String(d.project_id) : d.project === '공통' ? 'none' : undefined, company: d.company, title: d.title, goal: d.goal, body: d.body, note: d.note, secret: d.secret, account: d.account, how: d.pay_method, lost: undefined, line: usable(docLine(d)), items: d.payments.length ? d.payments.map(p => ({ payee: p.payee, amount: p.amount.toLocaleString('ko-KR'), bank: p.bank, due: 'amend' in s ? p.due : undefined })) : undefined }; if ('amend' in s) F.note = ''; tab = 'new'; open = null; }
-  else if ('additem' in s) { items().push({}); return draw(); } else if (s.rmitem) { items().splice(+s.rmitem, 1); errs = []; return draw(); }
-  else if (s.rmfile) { F.files = F.files.filter((f, j) => j !== +s.rmfile); return draw(); } else if (s.goto) return jump(errs[+s.goto]);
-  else if ('addday' in s) { ldays().push({ type: '연차' }); return draw(); } else if (s.rmday) { ldays().splice(+s.rmday, 1); errs = []; return draw(); }
+  else if ('additem' in s) { items().push({}); draw(); return goField(`#it_${items().length - 1}_payee`); } else if (s.rmitem) { items().splice(+s.rmitem, 1); errs = []; draw(); return document.querySelector('[data-additem]')?.focus({ preventScroll: true }); }
+  else if (s.rmfile) { F.files = F.files.filter((f, j) => j !== +s.rmfile); draw(); return $('files').focus({ preventScroll: true }); } else if (s.goto) return jump(errs[+s.goto]);
+  else if ('addday' in s) { ldays().push({ type: '연차' }); draw(); return goField(`#ld_${ldays().length - 1}_day`); } else if (s.rmday) { ldays().splice(+s.rmday, 1); errs = []; draw(); return document.querySelector('[data-addday]')?.focus({ preventScroll: true }); }
   else if (s.up) { const l = [...lineNow()], j = +s.up;[l[j - 1], l[j]] = [l[j], l[j - 1]]; F.line = l; errs = errs.filter(x => !/data-who/.test(x.s)); return draw(); }
   else if (s.del) { const l = [...lineNow()]; l.splice(+s.del, 1); F.line = l; errs = errs.filter(x => !/data-who/.test(x.s)); return draw(); }
   else return;
-  draw(); scrollTo(0, 0);
+  draw(); scrollTo(0, 0); head();
 });
 // 챗 알림의 링크(#d문서번호)로 들어오면 로그인한 뒤에도 그 문서를 연다.
 function fromLink() {

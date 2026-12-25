@@ -93,6 +93,13 @@ body:has(.decide) #toast{bottom:96px}body:has(.decide .long) #toast{bottom:auto;
 .sure{width:min(520px,calc(100vw - 32px));max-height:calc(100dvh - 32px);box-sizing:border-box;overflow:auto;border:1px solid var(--line);border-radius:16px;padding:26px 24px 0;background:var(--bg);color:var(--ink)}.sure::backdrop{background:rgb(0 0 0/.45)}.sure h2{font-size:23px;margin-bottom:4px}.sure .amt{margin:18px 0 4px}.sure dl{margin-top:16px;border-top:1px solid var(--ink)}.sure dl>div{display:grid;grid-template-columns:76px minmax(0,1fr);gap:12px;padding:11px 0;border-bottom:1px solid var(--line)}.sure dt{color:var(--sub);font-size:15px}.sure dd{overflow-wrap:anywhere}.sure .pp>span{min-width:0}.sure .pp{display:flex;flex-wrap:wrap;gap:2px 14px;justify-content:space-between}.sure .pp+.pp{margin-top:8px}.sure .pp small{display:block}.sure .pp b{white-space:nowrap;font-weight:600}.sure .act{position:sticky;bottom:0;background:var(--bg);margin:0;padding:18px 0 22px}.sure .act button{flex:1}
 .form label>small{font-weight:400}#tabprev:empty{display:none}#tabprev .tw{margin:8px 0}
 input[type=file]{max-width:100%}
+.doc strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+#app h2:focus{outline:none}.sureb,.kinds .sureb[aria-pressed]{background:var(--bg);color:var(--red);border-color:var(--red);font-weight:600}
+.bar1{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between}.paper a{color:inherit;text-underline-offset:3px}.lg em a{color:inherit}
+.paper .pays{margin:0 0 30px}.it .ldn{grid-column:1/-1;margin:0;font-size:15px}.ldn:empty{display:none}.form .full>small{display:block;margin:0 0 12px}
+.bk .bl>.lk{min-height:44px;padding:0 4px}.ln2{position:relative}.ln2::after{content:"";position:absolute;inset:-11px -10px}
+@media(max-width:640px){#app [aria-label$="메뉴"]{position:relative;flex-wrap:nowrap;overflow-x:auto;margin-inline:-20px;padding-inline:20px 32px;scrollbar-width:none;mask-image:linear-gradient(90deg,#000 calc(100% - 32px),transparent)}#app [aria-label$="메뉴"] button{flex:none}}
+@media print{:root{color-scheme:light}.bar1,#toast,footer,.act{display:none!important}.paper a{text-decoration:none}main{padding-block:0}.pay,.fr,.lg{break-inside:avoid}}
 #toast{position:fixed;left:16px;right:16px;bottom:20px;max-width:440px;margin:auto;background:var(--ink);color:var(--bg);padding:14px 20px;border-radius:14px;z-index:3}#toast:empty{display:none}
 .busy{opacity:.55;pointer-events:none}
 .login{padding-block:min(16vh,130px) 40px}.login .mark{font-size:clamp(46px,13vw,92px);font-weight:300;letter-spacing:-.05em;line-height:1.05}.login .mark b{font-weight:700}.login .mark::after{content:"";display:inline-block;width:.2em;height:.2em;border-radius:50%;background:var(--red);margin-left:.1em}.login p{font-size:18px;margin:18px 0 34px}
@@ -100,4 +107,4 @@ input[type=file]{max-width:100%}
 <header><div class="w"><div><h1><b>WK</b> Sign</h1><p class="slogan">싸인은 약속입니다</p></div><span id="who"></span></div></header>
 <nav aria-label="메뉴"><div class="w" id="tabs"></div></nav><main class="w" id="app"><p class="none">불러오는 중입니다.</p></main><footer><div class="w" id="foot"></div></footer><div id="toast" role="status"></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
-<script src="config.js?v=0.35"></script><script src="paper.js?v=0.35"></script><script src="find.js?v=0.35"></script><script src="match.js?v=0.35"></script><script src="app.js?v=0.35"></script></body></html>
+<script src="config.js?v=0.36"></script><script src="paper.js?v=0.36"></script><script src="find.js?v=0.36"></script><script src="match.js?v=0.36"></script><script src="app.js?v=0.36"></script></body></html>
