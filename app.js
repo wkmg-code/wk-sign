@@ -32,7 +32,7 @@ const findForm = year => `<form class="act" id="oldfind" role="search"><input id
 const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '지금'}` : '', f.people.length ? '기안자 ' + f.people.join(', ') : '', f.company ? '회사 ' + f.company : '', f.kinds.length ? '종류 ' + f.kinds.join(', ') : '', f.min || f.max ? `금액 ${f.min ? won(f.min) + ' 이상' : ''}${f.min && f.max ? ' ' : ''}${f.max ? won(f.max) + ' 이하' : ''}` : '', f.status ? '상태 ' + f.status : '', ...f.words.map(g => '낱말 ' + g.join(' 또는 '))].filter(Boolean).join(' / ') || '';
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 // 게시할 때마다 버전과 날짜를 올린다. 푸터에 보인다.
-const VER = ['0.28', '2026-12-25'];
+const VER = ['0.29', '2026-12-25'];
 $('foot').textContent = `WK마케팅그룹  |  WK Sign 버전 ${VER[0]} (${VER[1]})`;
 const C = window.WK_CONFIG || {};
 // 새 버전이 게시되면 스스로 새 화면으로 바꾼다. 기안을 쓰는 중이면 바꾸지 않고 알리기만 한다. index.html의 ?v= 숫자가 기준이다.
@@ -368,10 +368,28 @@ const V = {
     <section class="sec"><h3>이력과 의견</h3>${d.history.map(h => logRow(kstm(h.at), M(h.actor).name, h.action, h.note)).join('')}</section>`;
   }
 };
+// 화면이 바뀔 때마다 브라우저에 이동 기록을 남겨 뒤로·앞으로 버튼이 앱 안에서 움직이게 한다. 쓰던 기안은 F에 그대로 있다.
+let spot = '', moving = false;
+const place = () => ({ tab, open, sub: tab === 'member' ? sub : '', old: tab === 'old' && !open && O.doc ? O.doc.id : null, from: tab === 'old' ? O.from || '' : '' });
+function mark() {
+  const p = place(), k = JSON.stringify(p); if (k === spot) return;
+  if (!spot || moving) history.replaceState({ wk: p, y: history.state?.y || 0 }, ''); else { history.replaceState({ ...history.state, y: scrollY }, ''); history.pushState({ wk: p, y: 0 }, ''); }
+  spot = k;
+}
+addEventListener('popstate', async e => {
+  const p = e.state?.wk, y = e.state?.y || 0; if (!p || !D) return;
+  while (busy) await new Promise(r => setTimeout(r, 60)); if (history.state?.wk && JSON.stringify(history.state.wk) !== JSON.stringify(p)) return;
+  if (!staff() && ['lv', 'bank', 'mem', 'pj', 'set', 'member', 'send'].includes(p.tab)) return;
+  moving = true; errs = []; feedKey = backKey = ''; armed = '';
+  const need = p.tab === 'bank' && !B.r || p.tab === 'old' && (p.old ? O.doc?.id !== p.old : !O.data);
+  const go = () => { tab = p.tab; open = p.open; sub = p.sub; O.from = p.from; if (p.tab === 'old' && !p.old) O.doc = null; };
+  try { if (need) await run(async () => { if (p.tab === 'bank') await bankLoad(); else if (p.old) O.doc = await rpc('old_doc', { p_id: p.old }); else await easyLoad(); go(); }); else { go(); draw(); } } finally { moving = false; }
+  scrollTo(0, y);
+});
 function draw() {
   if (open && !D.docs.some(d => d.id === open)) open = null;
   const n = D.docs.filter(mine).length, t = [['box', '결재함'], ['new', '기안하기'], ...(staff() ? [['lv', '관리자']] : [])], at = tab === 'new' ? 'new' : inAdm() && !open ? 'lv' : 'box';
-  if (tab === 'new') keep();
+  if (tab === 'new') keep(); mark();
   $('who').innerHTML = esc(me().name) + ' <button data-out>로그아웃</button>';
   $('tabs').innerHTML = t.map(([k, l]) => `<button data-tab="${k}" ${k === at ? 'aria-current="page"' : ''}>${l}${k === 'box' && n || k === 'lv' && todoAdm() ? ` <b>${k === 'box' ? n : todoAdm()}</b>` : ''}</button>`).join('');
   $('app').innerHTML = open ? V.doc() : V[tab](); pics();
@@ -527,7 +545,7 @@ function fromLink() {
   let h = ''; try { h = sessionStorage.getItem('wk-open') || ''; sessionStorage.removeItem('wk-open'); } catch {}
   const id = +(/^#d(\d+)$/.exec(h)?.[1] || 0); if (!id) return;
   if (D.docs.some(d => d.id === id)) open = id; else say('볼 수 없거나 없는 문서입니다.');
-  history.replaceState(null, '', location.pathname);
+  spot = ''; history.replaceState(null, '', location.pathname);
 }
 const keepLink = () => { if (/^#d\d+$/.test(location.hash)) try { sessionStorage.setItem('wk-open', location.hash); } catch {} };
 addEventListener('hashchange', async () => { if (!D) return; keepLink(); try { await load(); } catch (e) { return say(e.message); } fromLink(); draw(); });
@@ -546,7 +564,7 @@ async function login(client_id) {
   document.head.append(g);
 }
 (async () => {
-  keepLink(); const c = window.WK_CONFIG;
+  history.scrollRestoration = 'manual'; keepLink(); const c = window.WK_CONFIG;
   if (!c?.url) { $('app').innerHTML = '<p class="none">아직 연결 설정이 없습니다. config.js를 채워 주십시오.</p>'; return; }
   db = supabase.createClient(c.url, c.key);
   const { data: { session } } = await db.auth.getSession();
