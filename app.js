@@ -32,7 +32,7 @@ const findForm = year => `<form class="act" id="oldfind" role="search"><input id
 const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '지금'}` : '', f.people.length ? '기안자 ' + f.people.join(', ') : '', f.company ? '회사 ' + f.company : '', f.kinds.length ? '종류 ' + f.kinds.join(', ') : '', f.min || f.max ? `금액 ${f.min ? won(f.min) + ' 이상' : ''}${f.min && f.max ? ' ' : ''}${f.max ? won(f.max) + ' 이하' : ''}` : '', f.status ? '상태 ' + f.status : '', ...f.words.map(g => '낱말 ' + g.join(' 또는 '))].filter(Boolean).join(' / ') || '';
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 // 게시할 때마다 버전과 날짜를 올린다. 푸터에 보인다.
-const VER = ['0.32', '2026-12-25'];
+const VER = ['0.33', '2026-12-25'];
 $('foot').textContent = `WK마케팅그룹  |  WK Sign 버전 ${VER[0]} (${VER[1]})`;
 const C = window.WK_CONFIG || {};
 // 새 버전이 게시되면 스스로 새 화면으로 바꾼다. 기안을 쓰는 중이면 바꾸지 않고 알리기만 한다. index.html의 ?v= 숫자가 기준이다.
@@ -232,15 +232,15 @@ function leaveBottom() {
   return list('내 휴가 신청 내역', D.docs.filter(d => d.kind === 'leave' && d.drafter === D.me), '신청한 휴가가 없습니다.')
     + `<section class="sec"><h3>전사 휴가 일정</h3>${Object.keys(by).sort().slice(0, 60).map(day => `<div class="pay"><span><strong>${+day.slice(5, 7)}월 ${+day.slice(8)}일 (${wd(day)})</strong></span><span>${by[day].map(l => esc(M(l.email).name) + (Number(l.hours) < 8 ? ` ${Number(l.hours)}시간` : '') + (l.status === '진행' ? ' (결재 중)' : '')).join(', ')}</span></div>`).join('') || '<p class="none">잡힌 휴가가 없습니다.</p>'}</section>`;
 }
-// 위쪽 메뉴는 결재함과 기안하기뿐이고, 나머지는 결재함에서 들어간다.
-const more = () => staff() ? [] : [...(Object.values(D.final).includes(D.me) ? [['send', '이체 예정']] : []), ...(me().bank ? [['bank', '품의·출금 대조']] : []), ...(me().pj ? [['pj', '귀속']] : [])];
+// 경영지원과 관리자는 「관리자」, 일부 화면만 열린 사람은 「관리」가 위쪽 메뉴에 보인다.
+const more = () => staff() ? [] : [...(me().bank ? [['bank', '품의·출금 대조']] : []), ...(me().pj ? [['pj', '귀속']] : []), ...(Object.values(D.final).includes(D.me) ? [['send', '이체 예정']] : [])], inMore = () => more().some(([k]) => k === tab);
 // 관리자 화면은 경영지원과 관리자만, 대조는 열어 준 사람도 본다
 const locked = t => !staff() && (t === 'bank' ? !me().bank : t === 'pj' ? !me().pj : ['lv', 'mem', 'member', 'set'].includes(t));
 // 관리자 메뉴: 경영지원과 관리자에게만 보인다. 직원·권한과 연결 열쇠는 관리자만 본다. 권한은 데이터베이스에서 한 번 더 막는다.
 const ADM = () => [['lv', '휴가 부여'], ['send', '이체 예정'], ['bank', '품의·출금 대조'], ...(me().role === 'admin' ? [['mem', '직원과 권한']] : []), ['pj', '귀속'], ['set', me().role === 'admin' ? '기록과 연결' : '기록 점검']];
 const inAdm = () => staff() && ['lv', 'send', 'bank', 'mem', 'member', 'pj', 'set'].includes(tab);
 const todoAdm = () => canGrant() ? D.auto.due.length : 0;
-const admTop = h => inAdm() ? `<div class="top"><h2>관리자</h2></div><div class="kinds" role="group" aria-label="관리자 메뉴">${ADM().map(([k, l]) => `<button data-tab="${k}" aria-pressed="${k === (tab === 'member' ? 'mem' : tab)}">${l}${k === 'lv' && todoAdm() ? ` <span class="cnt">${todoAdm()}</span>` : ''}</button>`).join('')}</div>` : `<div class="top"><h2>${h}</h2></div>`;
+const admTop = h => inAdm() ? `<div class="top"><h2>관리자</h2></div><div class="kinds" role="group" aria-label="관리자 메뉴">${ADM().map(([k, l]) => `<button data-tab="${k}" aria-pressed="${k === (tab === 'member' ? 'mem' : tab)}">${l}${k === 'lv' && todoAdm() ? ` <span class="cnt">${todoAdm()}</span>` : ''}</button>`).join('')}</div>` : inMore() ? `<div class="top"><h2>관리</h2></div><div class="kinds" role="group" aria-label="관리 메뉴">${more().map(([k, l]) => `<button data-tab="${k}" aria-pressed="${k === tab}">${l}</button>`).join('')}</div>` : `<div class="top"><h2>${h}</h2></div>`;
 
 // 품의·출금 대조: 통장 출금은 자금 시트의 통장 탭을 누른 사람의 구글 권한으로 읽기만 한다. 짝짓기는 match.js가 한다.
 const SHEET = '1nT1I49Sp2o1uUA9MBnRTc3V5j85x0vuKxtkzT2be_pE', BANK = { WK9743: ['신한 9743', 'WK'], WK9736: ['신한 9736', 'WK'], PP6341: ['신한 6341', 'PP'], PP4210: ['신한 4210', 'PP'], DX8977: ['신한 8977', 'DX'], DX9004: ['신한 9004', 'DX'] };
@@ -335,7 +335,7 @@ const V = {
   },
   box() {
     const a = D.docs;
-    return `<div class="top"><h2>결재함</h2><button class="go" data-tab="new">새로 기안하기</button></div>${findForm(false)}${more().length ? `<div class="kinds" style="margin:14px 0 0">${more().map(([k, l]) => `<button data-tab="${k}">${l}</button>`).join('')}</div>` : ''}`
+    return `<div class="top"><h2>결재함</h2><button class="go" data-tab="new">새로 기안하기</button></div>${findForm(false)}`
       + list('내가 처리할 문서', a.filter(mine), '현재 결재하거나 합의할 문서가 없습니다.') + list('내가 올린 문서', a.filter(d => d.drafter === D.me), '올린 문서가 없습니다.')
       + list('참조된 문서', a.filter(d => ccs(d).includes(D.me)), '참조된 문서가 없습니다.') + list('그 밖에 볼 수 있는 문서', a.filter(d => d.drafter !== D.me && !mine(d) && !ccs(d).includes(D.me)), '해당 문서가 없습니다.');
   },
@@ -390,7 +390,7 @@ const V = {
     <section class="sec"><h3>전체 기안 열람</h3><p style="padding:14px 0 0">검은 단추로 표시된 사람은 전부 볼 수 있습니다. 누르면 켜고 끕니다. 그 밖의 직원은 본인이 기안했거나 결재·참조한 것만 봅니다.</p>
     <p class="sub" style="padding:16px 0 8px">새 기안 전체 (비공개 제외). 경영지원은 늘 봅니다.</p><div class="kinds">${D.members.filter(m => m.active && m.role !== 'support').map(m => `<button data-seeall="${esc(m.email)}" aria-pressed="${m.see_all}">${esc(m.name)}</button>`).join('')}</div>
     <p class="sub" style="padding:0 0 8px">하이웍스에서 옮겨 온 과거 기안 전체. 경영지원과 관리자는 늘 봅니다.</p><div class="kinds">${D.members.filter(m => m.active && m.role === 'staff').map(m => `<button data-seeold="${esc(m.email)}" aria-pressed="${m.see_old}">${esc(m.name)}</button>`).join('')}</div></section>
-    ${[['bank', '품의·출금 대조 열람', '검은 단추로 표시된 사람은 결재함에서 품의·출금 대조를 보고 물어볼 수 있습니다. 고치는 일은 경영지원과 관리자만 합니다. 급여 이체는 나오지 않습니다.'], ['pj', '귀속 관리', '검은 단추로 표시된 사람은 결재함에서 귀속 프로젝트·브랜드 목록을 보고 사용을 중지하거나 다시 켤 수 있습니다.']].map(([k, h, t]) => `<section class="sec"><h3>${h}</h3><p style="padding:14px 0 8px">${t}</p><div class="kinds">${D.members.filter(m => m.active && m.role === 'staff').map(m => `<button data-perm="${k}" data-who="${esc(m.email)}" aria-pressed="${m[k]}">${esc(m.name)}</button>`).join('')}</div></section>`).join('')}
+    ${[['bank', '품의·출금 대조 열람', '검은 단추로 표시된 사람은 위쪽 「관리」에서 품의·출금 대조를 보고 물어볼 수 있습니다. 고치는 일은 경영지원과 관리자만 합니다. 급여 이체는 나오지 않습니다.'], ['pj', '귀속 관리', '검은 단추로 표시된 사람은 위쪽 「관리」에서 귀속 프로젝트·브랜드 목록을 보고 사용을 중지하거나 다시 켤 수 있습니다.']].map(([k, h, t]) => `<section class="sec"><h3>${h}</h3><p style="padding:14px 0 8px">${t}</p><div class="kinds">${D.members.filter(m => m.active && m.role === 'staff').map(m => `<button data-perm="${k}" data-who="${esc(m.email)}" aria-pressed="${m[k]}">${esc(m.name)}</button>`).join('')}</div></section>`).join('')}
     <section class="sec"><h3>클로드 연결 (MCP)</h3><p style="padding:14px 0 8px">검은 단추로 표시된 사람은 클로드 대화창에서 WK Sign 문서를 검색하고 읽을 수 있습니다. 읽기만 되고, 본인이 볼 수 있는 문서만 나옵니다. 비공개 문서와 첨부 내용은 나오지 않고 계좌번호와 주민등록번호는 가립니다. 끄면 바로 막힙니다.</p><div class="kinds">${D.members.filter(m => m.active).map(m => `<button data-mcp="${esc(m.email)}" aria-pressed="${m.mcp}">${esc(m.name)}</button>`).join('')}</div>
     <div class="act"><input readonly aria-label="클로드에 등록할 주소" value="${esc(C.url)}/functions/v1/mcp"></div><p class="sub">클로드의 커넥터 설정에서 「커스텀 커넥터 추가」를 누르고 이 주소를 넣은 뒤 「연결」을 누릅니다.</p></section>`; },
   pj() { return `${admTop('귀속')}<section class="sec"><h3>귀속 프로젝트·브랜드 ${D.projects.length}개</h3>${D.projects.map(x => `<div class="pay"><span><strong>${esc(x.name)}</strong><small>${esc(CO(x.company))}, ${esc(x.kind)}</small></span><span class="st ${x.active ? 'on' : ''}">${x.active ? '사용' : '사용 중지'}</span><button data-pj="${x.id}" data-on="${x.active ? '' : '1'}">${x.active ? '사용 중지' : '다시 사용'}</button></div>`).join('') || '<p class="none">아직 없습니다. 기안할 때 더할 수 있습니다.</p>'}<p class="sub" style="padding-top:12px">사용을 중지해도 이미 올린 문서의 귀속은 그대로 남습니다. 이름은 바꿀 수 없으니, 잘못 만든 것은 중지하고 새로 만듭니다.</p></section>`; },
@@ -452,7 +452,7 @@ addEventListener('popstate', async e => {
 });
 function draw() {
   if (open && !D.docs.some(d => d.id === open)) open = null;
-  const n = D.docs.filter(mine).length, t = [['box', '결재함'], ['new', '기안하기'], ...(staff() ? [['lv', '관리자']] : [])], at = tab === 'new' ? 'new' : inAdm() && !open ? 'lv' : 'box';
+  const n = D.docs.filter(mine).length, t = [['box', '결재함'], ['new', '기안하기'], ...(staff() ? [['lv', '관리자']] : more().length ? [[more()[0][0], '관리']] : [])], at = tab === 'new' ? 'new' : inAdm() && !open ? 'lv' : inMore() && !open ? more()[0][0] : 'box';
   if (tab === 'new') keep(); mark();
   $('who').innerHTML = esc(me().name) + ' <button data-out>로그아웃</button>';
   $('tabs').innerHTML = t.map(([k, l]) => `<button data-tab="${k}" ${k === at ? 'aria-current="page"' : ''}>${l}${k === 'box' && n || k === 'lv' && todoAdm() ? ` <b>${k === 'box' ? n : todoAdm()}</b>` : ''}</button>`).join('');
