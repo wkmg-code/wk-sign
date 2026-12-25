@@ -45,7 +45,7 @@ const kindOf = d => d.kind === 'pay' && !d.payments.length || d.kind === 'seal' 
 // 하이웍스 회계지원에 등록되어 있던 계정과목 16종 그대로.
 const ACC = ['컨설팅지출', '수수료비용', '복리후생비(야근식대)', '복리후생비(기타식대)', '복리후생비(기타그외)', '여비교통비', '접대비', '회의비', '소모품비', '도서인쇄비', '통신비(우편발송)', '운반비(택배발송)', '차량유지비', '보험료', '교육운영비', '급여', '기타'];
 const LEAVE = { '연차': ['연차', 8], '오전 반차': ['연차', 4], '오후 반차': ['연차', 4], '경조휴가': ['경조휴가', 8], '대체휴무': ['대체휴무', 8] };
-let db, D, tab = 'box', open = null, kind = 'gen', F = {}, errs = [], busy = false, sub = '', armed = '', aud = null, chatBad = null, feedKey = '', backKey = '', ret = 0, armedAt = 0, just = null, holOpen = false, W = {}, O = { q: '', year: '', page: 0, data: null, doc: null };
+let db, D, tab = 'box', open = null, kind = 'gen', F = {}, errs = [], busy = false, sub = '', armed = '', aud = null, chatBad = null, feedKey = '', backKey = '', backState = null, ret = 0, armedAt = 0, just = null, holOpen = false, W = {}, O = { q: '', year: '', page: 0, data: null, doc: null };
 // 문장 검색: 서버의 AI가 문장을 조건으로만 바꾸고, 찾는 일은 데이터베이스가 내 권한으로 한다. AI를 못 쓰면 낱말 검색으로 넘어간다.
 async function askTest() { const { data, error } = await db.functions.invoke('ask', { body: { q: '작년 300만원 이상 인쇄비' } }); if (error || data?.error || data.filter?.min !== 3000000) throw new Error('열쇠는 저장되어 있으나 연결 시험에 실패했습니다: ' + (data?.error || '검색 서버가 답하지 않습니다.')); }
 async function askLoad() {
@@ -68,7 +68,7 @@ const findForm = year => `<form class="act" id="oldfind" role="search"><input id
 const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '지금'}` : '', f.people.length ? '기안자 ' + f.people.join(', ') : '', f.company ? '회사 ' + f.company : '', f.kinds.length ? '종류 ' + f.kinds.join(', ') : '', f.min || f.max ? `금액 ${f.min ? won(f.min) + ' 이상' : ''}${f.min && f.max ? ' ' : ''}${f.max ? won(f.max) + ' 이하' : ''}` : '', f.status ? '상태 ' + f.status : '', ...f.words.map(g => '낱말 ' + g.join(' 또는 '))].filter(Boolean).join(' / ') || '';
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 // 게시할 때마다 버전과 날짜를 올린다. 푸터에 보인다.
-const VER = ['0.37', '2026-12-25'];
+const VER = ['0.38', '2026-12-25'];
 $('foot').textContent = `WK마케팅그룹  |  WK Sign 버전 ${VER[0]} (${VER[1]})`;
 const C = window.WK_CONFIG || {};
 // 새 버전이 게시되면 스스로 새 화면으로 바꾼다. 기안을 쓰는 중이면 바꾸지 않고 알리기만 한다. index.html의 ?v= 숫자가 기준이다.
@@ -501,7 +501,7 @@ const V = {
       <p class="sub">열쇠는 암호화해 보관하며 화면에 다시 보이지 않습니다.${C.ask ? ' <button type="button" data-asktest>연결 시험</button> <button type="button" data-askoff>열쇠 지우기</button>' : ''}</p></section>
     <section class="sec"><h3>구글 챗 알림</h3><p style="padding:14px 0">${C.chat ? '켜져 있습니다. 결재 요청, 승인과 반려, 의견, 이체 완료를 받는 사람의 챗으로 보냅니다. 비공개 문서는 제목과 금액을 적지 않습니다.' : '구글에서 받은 JSON 열쇠 파일을 올리면 켜집니다. 켜기 전에 쌓인 알림은 보내지 않습니다.'}</p><div class="act"><input id="chatfile" type="file" accept=".json,application/json" aria-label="구글 챗 열쇠 파일"></div><p class="sub">열쇠는 암호화해 보관하며 화면에 다시 보이지 않습니다. 올린 뒤에는 내려받은 파일을 지우십시오.</p>${C.chat ? `<div class="act"><button data-chattest>나에게 시험 발송</button><button data-chatstate>못 보낸 알림 보기</button><button data-chatoff>끄기</button></div>${chatBad ? (chatBad.length ? chatBad.map(x => `<p class="sub">${esc(x.name)} ${x.n}건: ${esc(x.why)}</p>`).join('') : '<p class="sub">최근 사흘 동안 못 보낸 알림이 없습니다.</p>') : ''}` : ''}</section>
     <section class="sec"><h3>재무 시트 연결</h3><p style="padding:14px 0">재무 시트의 스크립트가 결재가 끝난 이체 건을 읽어 갈 때 쓰는 열쇠입니다. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p><button data-feedkey>열쇠 새로 만들기</button>${feedKey ? `<div class="act"><input readonly aria-label="새 열쇠" value="${esc(feedKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다. 재무 시트 스크립트 속성에만 넣고, 문서나 메일에는 적지 마십시오.</p>` : ''}</section>
-    <section class="sec"><h3>드라이브 보관</h3><p style="padding:14px 0">매일 사본을 만들고 첨부를 드라이브로 옮기는 스크립트가 쓰는 열쇠입니다. 모든 결재 내용을 읽을 수 있으니 스크립트 속성에만 넣으십시오. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p><button data-backkey>보관 열쇠 새로 만들기</button>${backKey ? `<div class="act"><input readonly aria-label="새 보관 열쇠" value="${esc(backKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다.</p>` : ''}</section>
+    <section class="sec"><h3>드라이브 보관</h3><p style="padding:14px 0">매일 사본을 만들고 첨부를 드라이브로 옮기는 스크립트가 쓰는 열쇠입니다. 모든 결재 내용을 읽을 수 있으니 스크립트 속성에만 넣으십시오. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p>${C.files ? `<div class="act" style="margin:0 0 14px"><button class="go" data-backlink>보관 스크립트에 연결</button><button data-backstate>보관 상태 보기</button></div>${backState ? `<p class="note">${backState.key ? '연결되어 있습니다.' : '아직 연결되지 않았습니다.'} ${backState.last ? `마지막 사본 ${esc(kstm(backState.last))}${backState.bad ? `, 확인할 것 ${backState.bad}건(메일로 보냈습니다)` : ', 이상 없음'}` : '아직 만든 사본이 없습니다.'}</p>` : ''}<p class="sub" style="padding-bottom:10px">「연결」을 누르면 새 열쇠를 만들어 스크립트로 바로 넘깁니다. 열쇠가 화면에 보이지 않고, 이전 열쇠는 쓸 수 없게 됩니다.</p>` : ''}<button data-backkey>보관 열쇠 새로 만들기</button>${backKey ? `<div class="act"><input readonly aria-label="새 보관 열쇠" value="${esc(backKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다.</p>` : ''}</section>
     <section class="sec"><h3>과거 기안 옮겨 넣기</h3><p style="padding:14px 0">하이웍스 백업을 변환한 파일(old_docs.json, 표 모양은 old_views.json)을 올립니다. 이미 있는 문서번호는 건너뛰고, 넣은 뒤에는 고치거나 지울 수 없습니다.</p><input id="oldfile" type="file" accept=".json,application/json" aria-label="과거 기안 파일"></section>` : ''}`;
   },
   member() {
@@ -743,6 +743,11 @@ document.addEventListener('click', async e => {
   if (s.mcp) { const m = M(s.mcp); if (m.mcp && !twice(b, m.name + ' 끄기 확정')) return; return run(() => rpc('set_mcp', { p_email: s.mcp, p_on: !m.mcp }), `${m.name}: 클로드 연결을 ${m.mcp ? '껐습니다.' : '켰습니다.'}`); }
   if (s.seeall) { const m = M(s.seeall); return run(() => rpc('set_see_all', { p_email: s.seeall, p_on: !m.see_all }), `${m.name}: 새 기안 ${m.see_all ? '전체 열람을 껐습니다.' : '전체를 볼 수 있습니다.'}`); }
   if (s.seeold) { const m = M(s.seeold); if (m.see_old && !twice(b, m.name + ' 끄기 확정')) return; return run(() => rpc('set_see_old', { p_email: s.seeold, p_on: !m.see_old }), `${m.name}: 과거 품의 ${m.see_old ? '전체 열람을 껐습니다.' : '전체를 볼 수 있습니다.'}`); }
+  if ('backstate' in s) return run(async () => { backState = await (await fetch(C.files + '?state=1')).json(); });
+  if ('backlink' in s) { if (!twice(b, '연결 확정 (이전 열쇠는 쓸 수 없게 됩니다)')) return;
+    return run(async () => { const t0 = Date.now() - 5000, key = await rpc('new_backup_key', {}); await fetch(C.files, { method: 'POST', mode: 'no-cors', headers: { 'content-type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key }) });
+      for (let i = 0; i < 8; i++) { await new Promise(r => setTimeout(r, i ? 2500 : 800)); backState = await (await fetch(C.files + '?state=1')).json(); if (backState.linked >= t0) return; }
+      throw new Error('스크립트가 열쇠를 받지 못했습니다. 스크립트의 권한 허용이 끝났는지 확인해 주십시오.'); }, '보관 스크립트에 연결했습니다. 첫 사본을 만들기 시작합니다.'); }
   if ('backkey' in s) return run(async () => { backKey = await rpc('new_backup_key', {}); }, '새 열쇠를 만들었습니다.');
   if ('addproject' in s) return run(async () => { F.project = String(await rpc('add_project', { p_company: co(), p_kind: F.pkind || '프로젝트', p_name: F.pname || '' })); delete F.pname; delete F.pnew; }, '귀속 목록에 더했습니다.');
   if ('pnew' in s) { F.pnew = !!s.pnew; draw(); return $(s.pnew ? 'pname' : 'project')?.focus(); }
