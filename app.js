@@ -45,7 +45,7 @@ const kindOf = d => d.kind === 'pay' && !d.payments.length || d.kind === 'seal' 
 // 하이웍스 회계지원에 등록되어 있던 계정과목 16종 그대로.
 const ACC = ['컨설팅지출', '수수료비용', '복리후생비(야근식대)', '복리후생비(기타식대)', '복리후생비(기타그외)', '여비교통비', '접대비', '회의비', '소모품비', '도서인쇄비', '통신비(우편발송)', '운반비(택배발송)', '차량유지비', '보험료', '교육운영비', '급여', '기타'];
 const LEAVE = { '연차': ['연차', 8], '오전 반차': ['연차', 4], '오후 반차': ['연차', 4], '경조휴가': ['경조휴가', 8], '대체휴무': ['대체휴무', 8] };
-let db, D, tab = 'box', open = null, kind = 'gen', F = {}, errs = [], busy = false, sub = '', armed = '', aud = null, chatBad = null, feedKey = '', backKey = '', backState = null, ret = 0, armedAt = 0, just = null, holOpen = false, W = {}, O = { q: '', year: '', page: 0, data: null, doc: null };
+let suring = false, db, D, tab = 'box', open = null, kind = 'gen', F = {}, errs = [], busy = false, sub = '', armed = '', aud = null, chatBad = null, feedKey = '', backKey = '', backState = null, ret = 0, armedAt = 0, just = null, holOpen = false, W = {}, O = { q: '', year: '', page: 0, data: null, doc: null };
 // 문장 검색: 서버의 AI가 문장을 조건으로만 바꾸고, 찾는 일은 데이터베이스가 내 권한으로 한다. AI를 못 쓰면 낱말 검색으로 넘어간다.
 async function askTest() { const { data, error } = await db.functions.invoke('ask', { body: { q: '작년 300만원 이상 인쇄비' } }); if (error || data?.error || data.filter?.min !== 3000000) throw new Error('열쇠는 저장되어 있으나 연결 시험에 실패했습니다: ' + (data?.error || '검색 서버가 답하지 않습니다.')); }
 async function askLoad() {
@@ -68,7 +68,7 @@ const findForm = year => `<form class="act" id="oldfind" role="search"><input id
 const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '지금'}` : '', f.people.length ? '기안자 ' + f.people.join(', ') : '', f.company ? '회사 ' + f.company : '', f.kinds.length ? '종류 ' + f.kinds.join(', ') : '', f.min || f.max ? `금액 ${f.min ? won(f.min) + ' 이상' : ''}${f.min && f.max ? ' ' : ''}${f.max ? won(f.max) + ' 이하' : ''}` : '', f.status ? '상태 ' + f.status : '', ...f.words.map(g => '낱말 ' + g.join(' 또는 '))].filter(Boolean).join(' / ') || '';
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 // 게시할 때마다 버전과 날짜를 올린다. 푸터에 보인다.
-const VER = ['0.38', '2026-12-25'];
+const VER = ['0.39', '2026-12-25'];
 $('foot').textContent = `WK마케팅그룹  |  WK Sign 버전 ${VER[0]} (${VER[1]})`;
 const C = window.WK_CONFIG || {};
 // 새 버전이 게시되면 스스로 새 화면으로 바꾼다. 기안을 쓰는 중이면 바꾸지 않고 알리기만 한다. index.html의 ?v= 숫자가 기준이다.
@@ -92,7 +92,7 @@ async function refresh() {
     const at = document.activeElement, typing = at?.matches('input,textarea,select'), q = $('oq'); if (look() === was || !open && (tab !== 'box' || typing || q && q.value !== O.q)) return tabs();
     const y = scrollY, m = at?.id === 'memo' && [at.selectionStart, at.selectionEnd]; if (open && typing && !m) return; armed = ''; draw(); scrollTo(0, y);
     if (m && $('memo')) { $('memo').focus({ preventScroll: true }); $('memo').setSelectionRange(...m); } if (open && my && !mine(D.docs.find(d => d.id === open) || { status: '' })) say('방금 이 문서의 상태가 바뀌어 새로 읽었습니다.');
-  } catch { /* 다음에 다시 본다 */ } finally { asking = false; }
+  } catch { /* 다음에 다시 본다 */ } finally { suring = false; }
 }
 setInterval(refresh, 60000); addEventListener('online', refresh);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { fresh(); refresh(); } }); setInterval(fresh, 300000); setTimeout(fresh, 3000);
@@ -157,7 +157,7 @@ async function rpc(name, args) {
   if (error) throw new Error(error.message || '처리하지 못했습니다.');
   return data;
 }
-async function load() { const [a, c, w, k, h] = await Promise.all([rpc('load_all', {}), rpc('cc_all', {}), rpc('leave_due', {}), rpc('ask_on', {}), rpc('chat_on', {})]); C.ask = k; C.chat = h; a.auto = w || { due: [], next: [] }; a.docs.forEach(d => { d.later = c.filter(x => +x.doc_id === +d.id); }); D = a; }
+async function load() { const [a, c, w, k, h, bk] = await Promise.all([rpc('load_all', {}), rpc('cc_all', {}), rpc('leave_due', {}), rpc('ask_on', {}), rpc('chat_on', {}), rpc('backup_last', {}).catch(() => null)]); C.ask = k; C.chat = h; C.back = bk; a.auto = w || { due: [], next: [] }; a.docs.forEach(d => { d.later = c.filter(x => +x.doc_id === +d.id); }); D = a; }
 // 쌓인 챗 알림을 보내 달라고 서버에 알린다. 실패해도 다음에 누가 앱을 쓸 때 다시 보낸다.
 const chat = () => { if (C.chat) db.functions.invoke('notify', { body: {} }).catch(() => {}); };
 async function run(job, done) {
@@ -458,7 +458,7 @@ const V = {
     return `${admTop()}
     ${autoBox()}${grantBox()}
     <section class="sec"><h3>직원 휴가 대신 넣기</h3><form class="form" id="recform" novalidate style="padding-top:14px"><label for="r_email">직원<select id="r_email">${opt}</select></label><label for="r_day">날짜<input id="r_day" type="date"></label><label for="r_type">종류<select id="r_type">${Object.keys(LEAVE).map(k => `<option>${k}</option>`).join('')}</select></label><label class="full" for="r_note">사유<input id="r_note" placeholder="예: 본인 요청, 구두 승인 받음"></label><button class="go full">넣기</button><small class="full">결재 없이 바로 확정되고 본인에게 알림이 갑니다. 고치려면 그 휴가 문서를 열어 회수한 뒤 다시 넣습니다.</small></form></section>
-    <details class="sec fold" id="holbox" ${holOpen ? 'open' : ''}><summary>공휴일 ${hol.length}일${hol[0] ? `<small>다음 ${esc(hol[0][0])} ${esc(hol[0][1])}</small>` : ''}</summary>${hol.map(([d, n]) => `<div class="pay hol"><span><strong>${esc(d)} (${wd(d)})</strong></span><span>${esc(n)}</span><button data-rmhol="${esc(d)}">빼기</button></div>`).join('')}<form class="form" id="holform" novalidate style="padding-top:14px"><label for="h_day">날짜<input id="h_day" type="date"></label><label for="h_name">이름<input id="h_name" placeholder="예: 창립기념일, 임시공휴일"></label><button class="go full">공휴일 더하기</button></form></details>
+    <details class="sec fold" id="holbox" ${holOpen ? 'open' : ''}><summary>공휴일 ${hol.length}일${hol[0] ? `<small>다음 ${esc(hol[0][0])} ${esc(hol[0][1])}</small>` : ''}</summary>${hol.map(([d, n]) => `<div class="pay hol"><span><strong>${esc(d)} (${wd(d)})</strong></span><span>${esc(n)}</span><button data-rmhol="${esc(d)}">빼기</button></div>`).join('')}${W.hit ? `<div class="note err" id="holhit"><p>${esc(W.hit.day)}에 이미 휴가를 올린 사람이 있습니다: ${W.hit.l.map(x => `${esc(x.name)}(${esc(x.kind)} ${x.hours >= 8 ? '하루' : x.hours + '시간'}${x.status === '진행' ? ', 결재 중' : ''})`).join(', ')}</p><p>공휴일로 바뀌어도 쓴 휴가는 그대로 차감되어 있습니다. 본인이 휴가를 회수하거나, 이 화면의 「더하거나 빼기」로 돌려주십시오.</p></div>` : ''}<form class="form" id="holform" novalidate style="padding-top:14px"><label for="h_day">날짜<input id="h_day" type="date"></label><label for="h_name">이름<input id="h_name" placeholder="예: 창립기념일, 임시공휴일"></label><button class="go full">공휴일 더하기</button></form></details>
     <section class="sec"><h3>부여·조정 이력</h3>${D.ledger.filter(g => !M(g.email).no_leave).slice(0, 40).map(g => `<p style="padding:10px 4px;border-bottom:1px solid var(--line)">${kst(g.at)} ${esc(M(g.email).name)} ${g.year}년 ${g.kind} ${Number(g.days) > 0 ? '+' : ''}${Number(g.days)}일${g.note ? ', ' + esc(g.note) : ''}${g.by ? ` (${esc(M(g.by).name)})` : ''}</p>`).join('') || '<p class="none">아직 넣은 내용이 없습니다.</p>'}</section>
     <section class="sec"><h3>휴가 문서</h3>${D.cal.filter(l => l.doc).filter((l, i, a) => a.findIndex(x => x.doc === l.doc) === i).reverse().slice(0, 40).map(l => `<button class="doc" data-open="${l.doc}"><strong>${esc(M(l.email).name)}</strong><span class="r">${esc(l.day)}</span><small>${esc(l.kind)}</small><span class="st r">${esc(l.status)}</span></button>`).join('') || '<p class="none">휴가 문서가 없습니다.</p>'}</section>`;
   },
@@ -501,7 +501,7 @@ const V = {
       <p class="sub">열쇠는 암호화해 보관하며 화면에 다시 보이지 않습니다.${C.ask ? ' <button type="button" data-asktest>연결 시험</button> <button type="button" data-askoff>열쇠 지우기</button>' : ''}</p></section>
     <section class="sec"><h3>구글 챗 알림</h3><p style="padding:14px 0">${C.chat ? '켜져 있습니다. 결재 요청, 승인과 반려, 의견, 이체 완료를 받는 사람의 챗으로 보냅니다. 비공개 문서는 제목과 금액을 적지 않습니다.' : '구글에서 받은 JSON 열쇠 파일을 올리면 켜집니다. 켜기 전에 쌓인 알림은 보내지 않습니다.'}</p><div class="act"><input id="chatfile" type="file" accept=".json,application/json" aria-label="구글 챗 열쇠 파일"></div><p class="sub">열쇠는 암호화해 보관하며 화면에 다시 보이지 않습니다. 올린 뒤에는 내려받은 파일을 지우십시오.</p>${C.chat ? `<div class="act"><button data-chattest>나에게 시험 발송</button><button data-chatstate>못 보낸 알림 보기</button><button data-chatoff>끄기</button></div>${chatBad ? (chatBad.length ? chatBad.map(x => `<p class="sub">${esc(x.name)} ${x.n}건: ${esc(x.why)}</p>`).join('') : '<p class="sub">최근 사흘 동안 못 보낸 알림이 없습니다.</p>') : ''}` : ''}</section>
     <section class="sec"><h3>재무 시트 연결</h3><p style="padding:14px 0">재무 시트의 스크립트가 결재가 끝난 이체 건을 읽어 갈 때 쓰는 열쇠입니다. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p><button data-feedkey>열쇠 새로 만들기</button>${feedKey ? `<div class="act"><input readonly aria-label="새 열쇠" value="${esc(feedKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다. 재무 시트 스크립트 속성에만 넣고, 문서나 메일에는 적지 마십시오.</p>` : ''}</section>
-    <section class="sec"><h3>드라이브 보관</h3><p style="padding:14px 0">매일 사본을 만들고 첨부를 드라이브로 옮기는 스크립트가 쓰는 열쇠입니다. 모든 결재 내용을 읽을 수 있으니 스크립트 속성에만 넣으십시오. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p>${C.files ? `<div class="act" style="margin:0 0 14px"><button class="go" data-backlink>보관 스크립트에 연결</button><button data-backstate>보관 상태 보기</button></div>${backState ? `<p class="note">${backState.key ? '연결되어 있습니다.' : '아직 연결되지 않았습니다.'} ${backState.last ? `마지막 사본 ${esc(kstm(backState.last))}${backState.bad ? `, 확인할 것 ${backState.bad}건(메일로 보냈습니다)` : ', 이상 없음'}` : '아직 만든 사본이 없습니다.'}</p>` : ''}<p class="sub" style="padding-bottom:10px">「연결」을 누르면 새 열쇠를 만들어 스크립트로 바로 넘깁니다. 열쇠가 화면에 보이지 않고, 이전 열쇠는 쓸 수 없게 됩니다.</p>` : ''}<button data-backkey>보관 열쇠 새로 만들기</button>${backKey ? `<div class="act"><input readonly aria-label="새 보관 열쇠" value="${esc(backKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다.</p>` : ''}</section>
+    <section class="sec"><h3>드라이브 보관</h3><p style="padding:14px 0">매일 사본을 만들고 첨부를 드라이브로 옮기는 스크립트가 쓰는 열쇠입니다. 모든 결재 내용을 읽을 수 있으니 스크립트 속성에만 넣으십시오. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p>${C.files ? `<div class="act" style="margin:0 0 14px"><button class="go" data-backlink>보관 스크립트에 연결</button><button data-backstate>보관 상태 보기</button></div>${C.back ? `<p class="note">앱에 기록된 마지막 사본: ${esc(kstm(C.back.at))}${C.back.bad ? `, 확인할 것 ${C.back.bad}건` : ''}${C.back.late ? ' (이틀 넘게 비었습니다)' : ''}</p>` : ''}${backState ? `<p class="note">${backState.key ? '연결되어 있습니다.' : '아직 연결되지 않았습니다.'} ${backState.last ? `마지막 사본 ${esc(kstm(backState.last))}${backState.bad ? `, 확인할 것 ${backState.bad}건(메일로 보냈습니다)` : ', 이상 없음'}` : '아직 만든 사본이 없습니다.'}</p>` : ''}<p class="sub" style="padding-bottom:10px">「연결」을 누르면 새 열쇠를 만들어 스크립트로 바로 넘깁니다. 열쇠가 화면에 보이지 않고, 이전 열쇠는 쓸 수 없게 됩니다.</p>` : ''}<button data-backkey>보관 열쇠 새로 만들기</button>${backKey ? `<div class="act"><input readonly aria-label="새 보관 열쇠" value="${esc(backKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다.</p>` : ''}</section>
     <section class="sec"><h3>과거 기안 옮겨 넣기</h3><p style="padding:14px 0">하이웍스 백업을 변환한 파일(old_docs.json, 표 모양은 old_views.json)을 올립니다. 이미 있는 문서번호는 건너뛰고, 넣은 뒤에는 고치거나 지울 수 없습니다.</p><input id="oldfile" type="file" accept=".json,application/json" aria-label="과거 기안 파일"></section>` : ''}`;
   },
   member() {
@@ -523,7 +523,7 @@ const V = {
     if (d.seal) r.push(['지문', d.seal.slice(0, 16)]);
     if (d.secret) r.push(['공개 범위', d.payments.length ? '비공개 (기안자, 결재선, 참조자, 경영지원)' : '비공개 (기안자, 결재선, 참조자)']);
     return `<div class="bar1"><button data-back>목록으로</button><button data-print>인쇄·PDF 저장</button></div>${docHead([KIND[kindOf(d)] + (d.amends ? ' 정정' : ''), CO(d.company)], titleOf(d), [d.doc_no, kst(d.created_at), [M(d.drafter).name, M(d.drafter).dept].filter(Boolean).join(' '), d.status], total(d))}${d.amends ? `<p class="note">이 문서는 ${src ? `<button data-open="${src.id}">${esc(src.doc_no)}</button>` : '앞선 문서'}를 정정하는 문서입니다.</p>` : ''}${fx ? `<p class="note">이 문서는 <button data-open="${fx.id}">${esc(fx.doc_no)}</button>로 정정${fx.status === '완료' ? '되었습니다. 이 문서에서 아직 이체하지 않은 건은 이체하지 않습니다.' : ' 결재가 진행 중입니다. 끝날 때까지 남은 이체를 보류합니다.'}</p>` : ''}${halt.length ? `<p class="note" id="halt"><b>${halt.map(e => esc(M(e).name)).join(', ')}님이 사용 중지되어 이 문서는 더 진행되지 않습니다.</b> ${d.drafter === D.me ? '회수한 뒤 결재선을 바꿔 다시 올려 주십시오.' : '기안자가 회수해 다시 올리거나, 관리자가 「직원과 권한」의 그 직원 화면에서 회수할 수 있습니다.'}</p>` : ''}${d.status === '반려' && no ? `<div class="note" id="why"><b>${esc(M(no.actor).name)}님이 반려했습니다</b> <small>${esc(kstm(no.at))}</small><p style="white-space:pre-wrap">${esc(no.note || '적은 사유가 없습니다.')}</p></div>` : ''}<article class="paper">${stamps([{ act: '기안', name: M(d.drafter).name, at: kstm(d.created_at), cls: 'did' }, ...d.approvers.map(a => { const now = d.status === '진행' && a.seq === d.step; return { act: a.decision || (now ? a.role + ' 차례' : a.role + ' 예정'), name: M(a.email).name, at: a.decided_at ? kstm(a.decided_at) : '', cls: now || ['반려', '반대'].includes(a.decision) ? 'now' : a.decision ? 'did' : '' }; })])}
-    ${d.payments.length ? `<section class="sec pays"><h3>지급 내역 ${d.payments.length}건</h3>${d.payments.map(p => `<div class="pay"><span><strong>${esc(p.payee)}</strong><small>${isCard(d) ? '법인카드 결제' : esc(p.bank) + ', ' + nd(p.due) + '까지'}</small></span><b>${won(p.amount)}</b>${isCard(d) ? '' : p.paid_at ? '<span class="st">이체 완료</span>' : fx ? '<span class="st on">정정 문서 확인</span>' : me().role === 'support' && d.status === '완료' ? `<button class="go" data-paid="${p.id}">${armed === String(p.id) ? '한 번 더 누르면 확정 (되돌릴 수 없음)' : '이체 완료'}</button>` : d.status === '완료' ? '<span class="st on">이체 전</span>' : ''}</div>`).join('')}</section>` : ''}
+    ${d.payments.length ? `<section class="sec pays"><h3>지급 내역 ${d.payments.length}건</h3>${d.payments.map(p => `<div class="pay"><span><strong>${esc(p.payee)}</strong><small>${isCard(d) ? '법인카드 결제' : esc(p.bank) + ', ' + nd(p.due) + '까지'}</small></span><b>${won(p.amount)}</b>${isCard(d) ? '' : p.paid_at ? `<span class="st">이체 완료</span>${me().role === 'support' ? `<button data-unpaid="${p.id}">${armed === 'un' + p.id ? '취소 확정' : '되돌리기'}</button>` : ''}` : fx ? '<span class="st on">정정 문서 확인</span>' : me().role === 'support' && d.status === '완료' ? `<button class="go" data-paid="${p.id}">${armed === String(p.id) ? '한 번 더 누르면 확정' : '이체 완료'}</button>` : d.status === '완료' ? '<span class="st on">이체 전</span>' : ''}</div>${armed === 'un' + p.id ? '<div class="act"><input id="unnote" maxlength="200" aria-label="되돌리는 사유" placeholder="되돌리는 사유 (예: 다른 건을 잘못 누름)"></div>' : ''}`).join('')}</section>` : ''}
     <div class="body"><div class="fm">${r.map(([a, b]) => String(b).includes('\t') ? `<dl class="fr"><div style="grid-template-columns:minmax(0,1fr);gap:4px"><dt>${a}</dt><dd>${withTables(b)}</dd></div></dl>` : `<dl class="fr"><div><dt>${a}</dt><dd style="white-space:pre-wrap">${esc(b)}</dd></div></dl>`).join('')}</div>${d.view ? `<div style="margin-top:26px">${Paper.draw(d.view)}</div>` : ''}</div></article>
     ${d.files.length ? `<section class="sec"><h3>첨부 ${d.files.length}개</h3>${d.files.map(f => fileRow(f.name, f.size ? size(f.size) : '', `data-file="${esc(f.path)}"`)).join('')}</section>` : ''}
     ${mine(d) ? '' : `<div class="act"><textarea id="memo" rows="1" aria-label="의견" placeholder="의견">${esc(W[d.id] || '')}</textarea><button data-comment>의견 남기기</button></div>`}
@@ -563,9 +563,10 @@ function tabs() {
   $('who').innerHTML = esc(me().name) + ' <button data-out>로그아웃</button>';
   $('tabs').innerHTML = t.map(([k, l]) => `<button data-tab="${k}" ${k === at ? 'aria-current="page"' : ''}>${l}${k === 'box' && n || k === 'lv' && todoAdm() ? ` <b>${k === 'box' ? n : todoAdm()}</b>` : ''}</button>`).join('');
 }
+const backLate = () => C.back?.late ? `<div class="note err" id="backlate" role="alert"><p>드라이브 사본이 ${esc(kstm(C.back.at))} 이후로 만들어지지 않았습니다. 보관 스크립트가 멈췄을 수 있으니 관리자에게 알려 주십시오.</p></div>` : '';
 function draw() {
   tabs(); if (tab === 'new') keep(); mark();
-  $('app').innerHTML = open ? V.doc() : V[tab](); if (tab === 'new' && !open) marks(); grow(); links(); pics();
+  $('app').innerHTML = backLate() + (open ? V.doc() : V[tab]()); if (tab === 'new' && !open) marks(); grow(); links(); pics();
   const mn = document.querySelector('#app [aria-label$="메뉴"]'), on = mn?.querySelector('[aria-pressed=true]'); if (on && mn.scrollWidth > mn.clientWidth) mn.scrollLeft = on.offsetLeft - mn.offsetLeft - 60;
 }
 const hint = v => !String(v ?? '').trim() ? '' : wonOf(v) ? won(wonOf(v)) : '<span class="err">금액을 읽지 못했습니다. 3,000,000이나 300만원처럼 적어 주십시오.</span>';
@@ -589,10 +590,10 @@ function leaveLine(p, line) {
   return `${line('휴가', esc(leaveSay(p)))}${line('일수', `${n1(n)}일`)}${me().no_leave ? '' : line('연차', esc(leaveAfter()))}`;
 }
 // 올리기 전에 금액, 받는 곳, 결재선을 한 번 더 보여 준다
-function sure(p, files) {
+function sure(p, files, dup = []) {
   const box = document.createElement('dialog'), line = (a, b) => `<div><dt>${a}</dt><dd>${b}</dd></div>`, steps = p.line.filter(x => x.role !== '참조'), cc = p.line.filter(x => x.role === '참조'), at = Date.now();
   box.className = 'sure'; box.setAttribute('aria-labelledby', 'sureh');
-  box.innerHTML = `<h2 id="sureh">이대로 올릴까요?</h2><p class="sub">올린 뒤에는 고칠 수 없습니다.</p>${p.payments.length ? `<p class="amt"><small>${p.payments.length > 1 ? `합계 ${p.payments.length}건` : '금액'}</small>${won(p.payments.reduce((s, x) => s + x.amount, 0))}</p>` : ''}${p.kind === 'leave' ? leaveLine(p) : ''}<dl>
+  box.innerHTML = `<h2 id="sureh">이대로 올릴까요?</h2><p class="sub">올린 뒤에는 고칠 수 없습니다.</p>${p.payments.length ? `<p class="amt"><small>${p.payments.length > 1 ? `합계 ${p.payments.length}건` : '금액'}</small>${won(p.payments.reduce((s, x) => s + x.amount, 0))}</p>` : ''}${p.kind === 'leave' ? leaveLine(p) : ''}${dup.length ? `<div class="note err" id="dupwarn"><p>같은 곳에 같은 금액을 올린 문서가 이미 있습니다. 두 번 지급되지 않는지 확인해 주십시오.</p>${dup.slice(0, 5).map(x => `<p>${esc(x.doc_no)} · ${esc(x.name)} · ${esc(x.day)} · ${esc(x.payee)} ${won(x.amount)} · ${x.paid ? '이체 완료' : x.status === '완료' ? '결재 완료' : '결재 중'}</p>`).join('')}${dup.length > 5 ? `<p>그 밖에 ${dup.length - 5}건</p>` : ''}</div>` : ''}<dl>
     ${p.kind === 'leave' ? leaveLine(p, line) : line('제목', esc(p.title))}${line('회사', esc(CO(p.company)))}${p.payments.length ? line('받는 곳', p.payments.map(x => `<span class="pp"><span>${esc(x.payee)}${x.bank && p.pay_method !== '법인카드' ? `<small>${esc(x.bank)}${x.due ? ', ' + nd(x.due) + '까지' : ''}</small>` : ''}</span>${p.payments.length > 1 ? `<b>${won(x.amount)}</b>` : ''}</span>`).join('')) : ''}
     ${line('결재선', steps.map(x => esc(M(x.email).name) + (x.role === '합의' ? '(합의)' : '')).join(' → ') || '없음')}${cc.length ? line('참조', cc.map(x => esc(M(x.email).name)).join(', ')) : ''}${line('첨부', files.length ? files.length + '개' : '없음')}${p.secret ? line('공개 범위', '비공개') : ''}</dl><div class="act"><button data-x>고치기</button><button class="go" data-y>결재 올리기</button></div>`;
   $('toast').textContent = ''; document.body.append(box); box.showModal(); box.querySelector('[data-y]').focus();
@@ -627,7 +628,8 @@ async function submit() {
   slots.forEach((x, j) => { if (!x.email && (slots.length > 1 || D.me !== fin)) e.push(x.role === '참조' ? '참조할 사람을 고르거나 칸을 빼기' : `${j + 1}차 결재자`, `[data-who="${j}"]`); });
   if (end && end.role !== '결재') e.push('결재선의 마지막은 합의가 아니라 결재');
   errs = err; if (err.length) { draw(); jump(err.find(x => x.s && document.querySelector(x.s))); return say(`${err.length}가지를 채워야 올릴 수 있습니다. 빨간 칸을 확인해 주십시오.`); }
-  if (!await sure(p, files)) return;
+  if (suring) return; suring = true; // 중복 지급을 묻는 사이에 한 번 더 눌러도 확인 창은 하나만 뜬다
+  try { const dup = p.payments.length ? await rpc('dup_pay', { p: p.payments }).catch(() => []) : []; if (!await sure(p, files, dup)) return; } finally { suring = false; }
   const ok = await run(async () => {
     const { data: { session } } = await db.auth.getSession(); if (!session) throw new Error('로그인을 확인하지 못했습니다. 인터넷 연결을 확인한 뒤 다시 눌러 주십시오.'); p.files = [];
     for (const f of files) {
@@ -680,7 +682,7 @@ document.addEventListener('submit', e => {
   else if (e.target.id === 'bqform') bankAsk($('bq').value);
   else if (e.target.id === 'oldfind') { O.q = $('oq').value; O.year = $('oy')?.value || ''; O.page = 0; run(async () => { await (C.ask && /\S\s+\S/.test(O.q) ? askLoad : easyLoad)(); O.doc = null; open = null; tab = 'old'; }).then(ok => ok && scrollTo(0, 0)); }
   else if (e.target.id === 'recform') { const [k, h] = LEAVE[$('r_type').value]; run(() => rpc('record_leave', { p: { email: $('r_email').value, note: $('r_note').value, leave_days: $('r_day').value ? [{ day: $('r_day').value, kind: k, hours: h }] : [] } }).then(calendar), '휴가를 넣었습니다.'); }
-  else if (e.target.id === 'holform') run(() => { if (!$('h_day').value || !$('h_name').value.trim()) throw new Error('날짜와 이름을 적어 주십시오.'); return rpc('set_holiday', { p_day: $('h_day').value, p_name: $('h_name').value }); }, '공휴일을 더했습니다.');
+  else if (e.target.id === 'holform') run(() => { if (!$('h_day').value || !$('h_name').value.trim()) throw new Error('날짜와 이름을 적어 주십시오.'); const day = $('h_day').value; return rpc('set_holiday', { p_day: day, p_name: $('h_name').value }).then(async () => { const l = await rpc('holiday_hits', { p_day: day }).catch(() => []); W.hit = l.length ? { day, l } : null; holOpen = true; }); }, '공휴일을 더했습니다.');
   else { const e = $('m_email').value.trim().toLowerCase(), was = D.members.find(m => m.email === e), on = $('m_active').value === 'true', stop = was?.active && !on, back = was && !was.active && on, n = HOLD?.email === e ? HOLD.l.length : 0;
     if (stop && !twice(e2.querySelector('.go'), `${$('m_name').value}님 사용 중지 확정${n ? ` (걸린 문서 ${n}건)` : ''}`)) return;
     if (back && !twice(e2.querySelector('.go'), '다시 사용 확정 (이 메일의 예전 문서가 다시 보입니다)')) return;
@@ -784,6 +786,7 @@ document.addEventListener('click', async e => {
   if (s.drop) { const n = D.lines[+s.drop].name; return run(() => rpc('delete_line', { p_name: n }), `「${n}」 결재선을 지웠습니다.`); }
   if (s.load) { const l = D.lines[+s.load], ok = usable(l.line); F.line = ok.length ? ok : undefined; say(ok.length < l.line.length ? '사용이 중지된 사람을 빼고 불러왔습니다.' : `「${l.name}」 결재선을 불러왔습니다.`); return draw(); }
   if (s.addstep) { F.line = order([...lineNow(), { email: '', role: s.addstep }]); draw(); return document.querySelector(`[data-who="${F.line.findLastIndex(x => !x.email && x.role === s.addstep)}"]`)?.focus({ preventScroll: true }); }
+  if (s.unpaid) { if (armed !== 'un' + s.unpaid) { armed = 'un' + s.unpaid; draw(); $('unnote')?.focus(); return; } const t = $('unnote'); if (!t.value.trim()) { t.setAttribute('aria-invalid', 'true'); t.focus(); return say('되돌리는 사유를 적어 주십시오.'); } const note = t.value; armed = ''; return run(() => rpc('unmark_paid', { p_payment: +s.unpaid, p_note: note }), '이체 완료를 되돌렸습니다.'); }
   if (s.paid) { if (armed !== s.paid) { armed = s.paid; return draw(); } armed = ''; return run(() => rpc('mark_paid', { p_payment: +s.paid }), '이체 완료로 표시했습니다.'); }
   if (s.gy) { F.gy = s.gy; G.v = {}; G.bad = ''; return draw(); }
   if (s.gmode) { G.mode = s.gmode; G.v = {}; G.bad = ''; return draw(); }
