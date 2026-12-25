@@ -78,7 +78,7 @@ async function rpc(name, args) {
   if (error) throw new Error(error.message || '처리하지 못했습니다.');
   return data;
 }
-async function load() { const [a, c] = await Promise.all([rpc('load_all', {}), rpc('cc_all', {})]); a.docs.forEach(d => { d.later = c.filter(x => +x.doc_id === +d.id); }); D = a; }
+async function load() { const [a, c, w] = await Promise.all([rpc('load_all', {}), rpc('cc_all', {}), rpc('leave_due', {})]); a.auto = w || { due: [], next: [] }; a.docs.forEach(d => { d.later = c.filter(x => +x.doc_id === +d.id); }); D = a; }
 async function run(job, done) {
   if (busy) return; busy = true; $('app').classList.add('busy');
   try { await job(); await load(); if (done) say(done); draw(); return true; }
@@ -142,24 +142,57 @@ function lineForm(hint) {
 // 기안하기에서 휴가를 고르면 위에는 남은 연차, 아래에는 신청 내역과 전사 일정을 보여 준다.
 // 휴가 화면의 위쪽: 내 연차가 얼마나 생겼고 얼마나 썼는지, 언제 무엇 때문에 늘고 줄었는지
 const LY = () => F.ly || today().slice(0, 4), n1 = x => String(Math.round(x * 100) / 100), sg = x => (x > 0 ? '+' : x < 0 ? '−' : '') + n1(Math.abs(x)) + '일';
-function leaveRows(y) {
-  const g = D.ledger.filter(x => x.email === D.me && String(x.year) === y).map(x => ({ day: kst(x.at), first: x.kind === '정기' ? 0 : 1, what: x.kind === '정기' ? `${y}년 정기 연차 발생` : '연차 조정', note: x.note, d: Number(x.days) }));
-  const c = D.cal.filter(l => l.email === D.me && l.day.startsWith(y)).map(l => ({ day: l.day, first: 1, what: `${l.kind} ${l.status === '진행' ? '신청 (결재 중)' : l.day > today() ? '예정' : '사용'}`, note: [Number(l.hours) < 8 ? Number(l.hours) + '시간' : '', l.kind === '연차' ? '' : '연차에서 빠지지 않음'].filter(Boolean).join(', '), d: l.kind === '연차' ? -Number(l.hours) / 8 : 0, doc: l.doc }));
+function leaveRows(y, who = D.me) {
+  const g = D.ledger.filter(x => x.email === who && String(x.year) === y).map(x => ({ day: x.day || kst(x.at), first: x.kind === '정기' ? 0 : 1, what: x.kind === '정기' ? `${y}년 정기 연차 발생` : x.kind === '월차' ? '1개월 개근 연차 발생' : '연차 조정', note: x.note, d: Number(x.days) }));
+  const c = D.cal.filter(l => l.email === who && l.day.startsWith(y)).map(l => ({ day: l.day, first: 1, what: `${l.kind} ${l.status === '진행' ? '신청 (결재 중)' : l.day > today() ? '예정' : '사용'}`, note: [Number(l.hours) < 8 ? Number(l.hours) + '시간' : '', l.kind === '연차' ? '' : '연차에서 빠지지 않음'].filter(Boolean).join(', '), d: l.kind === '연차' ? -Number(l.hours) / 8 : 0, doc: l.doc }));
   let left = 0; return [...g, ...c].sort((p, q) => p.first - q.first || (p.day < q.day ? -1 : p.day > q.day ? 1 : 0)).map(r => ({ ...r, left: left += r.d })).reverse();
 }
 const leaveAfter = () => {
   const l = ldays().filter(x => x.day), y = l[0]?.day.slice(0, 4) || LY(), u = leaveUse(D.me, y), d = l.filter(x => x.day.startsWith(y) && LEAVE[x.type || '연차'][0] === '연차').reduce((s, x) => s + LEAVE[x.type || '연차'][1] / 8, 0);
   return !l.length ? '' : !d ? '이번 신청은 연차에서 빠지지 않습니다.' : u.total === null ? `이번 신청 ${n1(d)}일` : `이번 신청 ${n1(d)}일, 신청 후 ${n1(u.total - u.used - d)}일 남음${u.total - u.used - d < 0 ? ' (연차 초과)' : ''}`;
 };
+const leaveTable = (l, none) => `<div class="tw" tabindex="0" role="region" aria-label="휴가 발생과 사용 내역"><table class="lvt"><thead><tr><th>날짜</th><th>내용</th><th class="n">일수</th><th class="n">잔여</th></tr></thead><tbody>${l.map(r => `<tr><td><span class="nb">${esc(r.day)}</span></td><td>${r.doc && D.docs.some(d => d.id === r.doc) ? `<button type="button" class="ln2" data-open="${r.doc}">${esc(r.what)}</button>` : esc(r.what)}${r.note ? `<br><small>${esc(r.note)}</small>` : ''}</td><td class="n">${r.d ? sg(r.d) : '-'}</td><td class="n">${none ? '-' : n1(r.left) + '일'}</td></tr>`).join('')}</tbody></table></div>`;
+// 연차 부여: 시스템이 입사일로 계산해 올리고, 경영지원이 확정해야 반영된다. 확정과 조정은 고칠 수 없다.
+const G = { mode: '입사일', v: {}, a: {}, who: '', check: '', bad: '' };
+const canGrant = () => me().role === 'support', numOf = x => Number(String(x ?? '').replace('−', '-').trim()), dkey = x => x.email + '|' + x.kind + '|' + x.day;
+const kindSay = x => x.kind === '정기' ? `${x.day.slice(0, 4)}년 정기 연차` : '1개월 개근 연차';
+const gList = () => Object.entries(G.v).filter(([, x]) => String(x.d || '').trim()).map(([email, x]) => ({ email, d: numOf(x.d), note: (x.n || '').trim() }));
+const aList = () => D.auto.due.filter(x => !G.a[dkey(x)]?.off).map(x => { const v = G.a[dkey(x)] || {}; return { email: x.email, kind: x.kind, day: x.day, calc: Number(x.days), days: numOf(v.d ?? x.days), note: (v.n || '').trim() }; });
+const oddDay = d => !Number.isFinite(d) || Math.abs(d) > 60 || (d * 8) % 1;
+function autoBox() {
+  const due = D.auto.due, edit = canGrant() && G.check !== 'auto', who = x => `<b>${esc(M(x.email).name)}</b><br><small>입사 ${esc(M(x.email).joined || '')}</small>`;
+  if (due.length) return `<section class="lvbox"><div class="lvh"><h3>확정할 연차 ${due.length}건</h3></div><p class="sub" style="margin:8px 0 12px">시스템이 입사일로 계산했습니다. 확정해야 직원의 연차에 반영됩니다. 휴직이나 결근이 있었으면 일수를 고치고 사유를 적습니다.</p>
+    <div class="tw" tabindex="0" role="region" aria-label="확정할 연차 표"><table class="gt"><thead><tr><th>확정</th><th>직원</th><th>구분</th><th>계산 근거</th><th class="n">계산</th><th>확정할 일수</th><th>사유 (고쳤을 때)</th></tr></thead><tbody>${due.map(x => { const k = dkey(x), v = G.a[k] || {}, d = v.d ?? n1(x.days); return `<tr${v.off ? ' class="off"' : ''}><td><input type="checkbox" class="ckb" data-aon="${esc(k)}" aria-label="${esc(M(x.email).name)} 확정" ${v.off ? '' : 'checked'} ${edit ? '' : 'disabled'}></td><td>${who(x)}</td><td>${esc(kindSay(x))}<br><small>${esc(x.day)}</small></td><td>${esc(x.why)}</td><td class="n">${n1(x.days)}일</td><td class="gi">${edit ? `<input data-ad="${esc(k)}" inputmode="decimal" autocomplete="off" aria-label="${esc(M(x.email).name)} 확정할 일수" value="${esc(d)}">` : v.off ? '' : `<b>${esc(d)}일</b>`}</td><td class="gn">${edit ? `<input data-an="${esc(k)}" autocomplete="off" aria-label="${esc(M(x.email).name)} 사유" value="${esc(v.n ?? '')}">` : esc(v.n || '')}</td></tr>`; }).join('')}</tbody></table></div>
+    ${G.bad && G.at === 'auto' ? `<p class="err" role="alert" style="padding-top:14px">${esc(G.bad)}</p>` : ''}
+    ${!canGrant() ? '<p class="sub" style="padding-top:14px">확정은 경영지원이 합니다.</p>' : G.check === 'auto' ? `<div class="note gc"><p><b>${aList().length}건, 모두 ${n1(aList().reduce((t, x) => t + x.days, 0))}일을 확정합니다.</b> 확정하면 고치거나 지울 수 없습니다. 틀리면 아래의 「더하거나 빼기」로 바로잡습니다.</p><div class="act"><button type="button" data-gback>다시 고치기</button><button type="button" class="go" data-asave>확정</button></div></div>` : '<div class="act"><button type="button" class="go" data-acheck>고른 연차 확정하기</button></div>'}</section>`;
+  const y = +today().slice(0, 4) + 1, none = D.members.filter(m => m.active && !m.joined);
+  return `<section class="lvbox"><div class="lvh"><h3>${y}년 1월 1일에 올라올 연차</h3></div><p class="sub" style="margin:8px 0 12px">입사일로 계산한 예정 일수입니다. 1월 1일이 되면 여기에 「확정할 연차」로 바뀌고, 경영지원이 확정하면 반영됩니다.</p>
+    ${D.auto.next.length ? `<div class="tw" tabindex="0" role="region" aria-label="예정 연차 표"><table class="gt nx"><thead><tr><th>직원</th><th>계산 근거</th><th class="n">예정 일수</th></tr></thead><tbody>${D.auto.next.map(x => `<tr><td>${who(x)}</td><td>${esc(x.why)}</td><td class="n"><b>${n1(x.days)}일</b></td></tr>`).join('')}</tbody></table></div>` : ''}
+    ${none.length ? `<p class="note">입사일이 없어 계산하지 못한 직원 ${none.length}명: ${esc(none.map(m => m.name).join(', '))}. 연차를 주지 않는 임원은 비워 두면 됩니다.</p>` : ''}</section>`;
+}
+function grantBox() {
+  const now = +today().slice(0, 4), y = F.gy || String(now), act = D.members.filter(m => m.active), adj = G.mode === '조정' && canGrant(), ck = G.check === 'adj', l = gList();
+  const years = [...new Set([now + 1, now, +y])].sort((p, q) => q - p), tab2 = (k, v, on, t) => `<button type="button" data-${k}="${v}" aria-pressed="${on}" ${ck ? 'disabled' : ''}>${t}</button>`;
+  const row = m => { const u = leaveUse(m.email, y), none = u.total === null, x = G.v[m.email] || {}, add = numOf(x.d) || 0, h = leaveRows(y, m.email);
+    return `<tr class="${G.who === m.email ? 'sel' : ''}"><td><button type="button" class="ln2" data-gwho="${esc(m.email)}" aria-expanded="${G.who === m.email}">${esc(m.name)}</button><br><small>${esc(CO(m.company))}</small></td>
+      <td class="gj">${adj || !staff() ? esc(m.joined || '-') : `<input type="date" data-gj="${esc(m.email)}" aria-label="${esc(m.name)} 입사일" value="${esc(m.joined || '')}">`}</td><td class="n">${none ? '-' : n1(u.total)}</td><td class="n">${n1(u.used)}</td><td class="n"><b>${none ? '-' : n1(u.total - u.used)}</b></td>
+      ${adj ? `<td class="gi">${ck ? (add ? `<b>${sg(add)}</b>` : '') : `<input data-gd="${esc(m.email)}" inputmode="decimal" autocomplete="off" aria-label="${esc(m.name)} 조정 일수" placeholder="+1, -1" value="${esc(x.d ?? '')}">`}</td><td class="gn">${ck ? esc(add ? x.n || '' : '') : `<input data-gn="${esc(m.email)}" autocomplete="off" aria-label="${esc(m.name)} 조정 사유" placeholder="사유 (필수)" value="${esc(x.n ?? '')}">`}</td><td class="n" data-gleft="${esc(m.email)}">${add ? n1((u.total || 0) - u.used + add) : ''}</td>` : ''}</tr>${G.who === m.email ? `<tr class="hist"><td colspan="8"><p class="sub">${esc(m.name)}님의 ${y}년 발생과 사용 내역</p>${h.length ? leaveTable(h, none) : '<p class="none">아직 등록된 내역이 없습니다.</p>'}</td></tr>` : ''}`; };
+  return `<section class="lvbox"><div class="lvh"><h3>직원별 연차</h3><div class="kinds">${years.map(x => tab2('gy', x, String(x) === y, x + '년')).join('')}</div></div>
+    ${canGrant() ? `<div class="kinds gm">${tab2('gmode', '입사일', !adj, '입사일 넣기')}${tab2('gmode', '조정', adj, '더하거나 빼기')}</div>` : ''}
+    <p class="sub" style="margin:10px 0">${adj ? '이월, 포상, 정정처럼 일수를 바꿀 때 씁니다. 빼려면 -1처럼 적고 사유를 남깁니다.' : '입사일을 고르면 바로 저장되고 예정 연차가 다시 계산됩니다.'} 이름을 누르면 그 직원의 내역이 보입니다.</p>
+    <div class="tw" tabindex="0" role="region" aria-label="직원별 연차 표"><table class="gt${adj ? '' : ' nx'}"><thead><tr><th>직원</th><th>입사일</th><th class="n">발생</th><th class="n">사용·예정</th><th class="n">잔여</th>${adj ? '<th>조정 일수</th><th>사유</th><th class="n">조정 후</th>' : ''}</tr></thead><tbody>${act.map(row).join('')}</tbody></table></div>
+    ${G.bad && G.at === 'adj' ? `<p class="err" role="alert" style="padding-top:14px">${esc(G.bad)}</p>` : ''}
+    ${!adj ? '' : ck ? `<div class="note gc"><p><b>${l.length}명의 ${y}년 연차를 조정합니다.</b> 확정하면 고치거나 지울 수 없습니다.</p><div class="act"><button type="button" data-gback>다시 고치기</button><button type="button" class="go" data-gsave>확정</button></div></div>` : '<div class="act"><button type="button" class="go" data-gcheck>입력한 내용 확인하기</button></div>'}</section>`;
+}
 function leaveTop() {
   const now = today().slice(0, 4), y = LY(), u = leaveUse(D.me, y), c = D.cal.filter(l => l.email === D.me && l.kind === '연차' && l.day.startsWith(y)), sum = f => c.filter(f).reduce((s, l) => s + Number(l.hours) / 8, 0), t = today();
   const used = sum(l => l.status !== '진행' && l.day <= t), wait = u.used - used, none = u.total === null, rows = leaveRows(y), years = [...new Set([+now + 1, +now, ...D.ledger.filter(x => x.email === D.me).map(x => +x.year), ...D.cal.filter(l => l.email === D.me).map(l => +l.day.slice(0, 4))])].sort((p, q) => q - p);
-  const line = r => `<tr><td><span class="nb">${esc(r.day)}</span></td><td>${r.doc && D.docs.some(d => d.id === r.doc) ? `<button type="button" class="ln2" data-open="${r.doc}">${esc(r.what)}</button>` : esc(r.what)}${r.note ? `<br><small>${esc(r.note)}</small>` : ''}</td><td class="n">${r.d ? sg(r.d) : '-'}</td><td class="n">${none ? '-' : n1(r.left) + '일'}</td></tr>`;
-  const table = l => `<div class="tw" tabindex="0" role="region" aria-label="휴가 발생과 사용 내역"><table class="lvt"><thead><tr><th>날짜</th><th>내용</th><th class="n">일수</th><th class="n">잔여</th></tr></thead><tbody>${l.map(line).join('')}</tbody></table></div>`;
+  const table = l => leaveTable(l, none);
   return `<section class="lvbox"><div class="lvh"><h3>내 휴가</h3><div class="kinds">${years.map(x => `<button type="button" data-ly="${x}" aria-pressed="${String(x) === y}">${x}년</button>`).join('')}</div></div>
     <div class="lvs"><div class="main"><small>남은 연차</small><b>${none ? '-' : n1(u.total - u.used) + '일'}</b></div><div><small>발생</small><b>${none ? '-' : n1(u.total) + '일'}</b></div><div><small>사용</small><b>${n1(used)}일</b></div><div><small>예정·결재 중</small><b>${n1(wait)}일</b></div></div>
-    ${none ? `<p class="note">${y}년 연차 일수가 아직 등록되지 않았습니다. ${staff() ? '결재함의 휴가 관리에서 넣을 수 있습니다.' : '경영지원에 요청하십시오.'}</p>` : ''}
-    <h4>발생과 사용 내역</h4>${rows.length ? table(rows.slice(0, 6)) + (rows.length > 6 ? `<details><summary>이전 내역 ${rows.length - 6}건 더 보기</summary>${table(rows.slice(6))}</details>` : '') : `<p class="none">${y}년에 발생하거나 사용한 휴가가 없습니다.</p>`}</section>`;
+    ${none && !D.auto.due.concat(D.auto.next).some(x => x.email === D.me && x.day.startsWith(y)) ? `<p class="note">${y}년 연차 일수가 아직 등록되지 않았습니다. 경영지원이 확정하면 여기에 보입니다.</p>` : ''}
+    ${(w => w ? `<p class="note">${esc(w)}</p>` : '')((() => { const d = D.auto.due.filter(x => x.email === D.me && x.day.startsWith(y)), n = D.auto.next.find(x => x.email === D.me && x.day.startsWith(y)); return d.length ? `연차 ${n1(d.reduce((t, x) => t + Number(x.days), 0))}일이 경영지원의 확정을 기다리고 있습니다.` : n ? `${y}년 1월 1일에 ${n1(n.days)}일이 발생할 예정입니다 (${n.why}).` : ''; })())}
+    <h4>발생과 사용 내역</h4>${rows.length ? table(rows.slice(0, 6)) + (rows.length > 6 ? `<details><summary>이전 내역 ${rows.length - 6}건 더 보기</summary>${table(rows.slice(6))}</details>` : '') : `<p class="none">WK Sign에 기록된 ${y}년 휴가가 없습니다.</p>`}</section>`;
 }
 function leaveBottom() {
   const t = today(), by = {}; D.cal.filter(l => l.day >= t).forEach(l => (by[l.day] = by[l.day] || []).push(l));
@@ -172,7 +205,7 @@ const more = () => { const r = me().role; return [['old', '과거 기안 조회'
 const V = {
   box() {
     const s = q.trim().toLowerCase(), hit = d => !s || [d.title, d.doc_no, d.project, M(d.drafter).name, ...d.payments.map(p => p.payee)].join(' ').toLowerCase().includes(s), a = D.docs.filter(hit);
-    return `<div class="top"><h2>결재함</h2><button class="go" data-tab="new">새로 기안하기</button></div><form class="act" id="find"><input id="q" aria-label="문서 검색" placeholder="제목, 문서번호, 기안자, 받는 곳, 귀속" value="${esc(q)}"><button>검색</button></form><div class="kinds" style="margin:14px 0 0">${more().map(([k, l]) => `<button data-tab="${k}">${l}</button>`).join('')}</div>`
+    return `<div class="top"><h2>결재함</h2><button class="go" data-tab="new">새로 기안하기</button></div><form class="act" id="find"><input id="q" aria-label="문서 검색" placeholder="제목, 문서번호, 기안자, 받는 곳, 귀속" value="${esc(q)}"><button>검색</button></form><div class="kinds" style="margin:14px 0 0">${more().map(([k, l]) => `<button data-tab="${k}">${l}${k === 'lv' && canGrant() && D.auto.due.length ? ` <span class="cnt">${D.auto.due.length}</span>` : ''}</button>`).join('')}</div>`
       + list('내가 처리할 문서', a.filter(mine), '현재 결재하거나 합의할 문서가 없습니다.') + list('내가 올린 문서', a.filter(d => d.drafter === D.me), '올린 문서가 없습니다.')
       + list('참조된 문서', a.filter(d => ccs(d).includes(D.me)), '참조된 문서가 없습니다.') + list('그 밖에 볼 수 있는 문서', a.filter(d => d.drafter !== D.me && !mine(d) && !ccs(d).includes(D.me)), '해당 문서가 없습니다.');
   },
@@ -195,8 +228,7 @@ const V = {
   lv() {
     const y = F.gy || today().slice(0, 4), act = D.members.filter(m => m.active), opt = act.map(m => `<option value="${esc(m.email)}">${esc(m.name)}</option>`).join(''), hol = Object.entries(D.holidays).filter(([d]) => d >= today()).sort();
     return `<div class="top"><h2>휴가 관리</h2></div>
-    <section class="sec"><h3>직원별 연차 ${esc(y)}년</h3>${act.map(m => { const u = leaveUse(m.email, y); return `<div class="pay"><span><strong>${esc(m.name)}</strong><small>${esc(CO(m.company))}, ${m.joined ? '입사 ' + esc(m.joined) : '입사일 미등록'}</small></span><span>${u.total === null ? '미등록' : `부여 ${u.total}일, 사용 ${u.used}일`}</span><b>${u.total === null ? '' : (u.total - u.used) + '일 남음'}</b></div>`; }).join('')}</section>
-    <section class="sec"><h3>연차 일수 넣기</h3><form class="form" id="grantform" novalidate style="padding-top:14px"><label for="g_email">직원<select id="g_email">${opt}</select></label><label for="g_year">연도<input id="g_year" inputmode="numeric" value="${esc(y)}"></label><label for="g_kind">구분<select id="g_kind"><option value="정기">정기 부여</option><option value="조정">조정 (더하거나 빼기)</option></select></label><label for="g_days">일수 (빼려면 -1처럼)<input id="g_days" inputmode="decimal"></label><label class="full" for="g_note">사유 (조정은 필수)<input id="g_note"></label><button class="go full">넣기</button><small class="full">넣은 내용은 고치거나 지울 수 없습니다. 잘못 넣었으면 조정으로 반대 일수를 넣어 바로잡습니다.</small></form></section>
+    ${autoBox()}${grantBox()}
     <section class="sec"><h3>직원 휴가 대신 넣기</h3><form class="form" id="recform" novalidate style="padding-top:14px"><label for="r_email">직원<select id="r_email">${opt}</select></label><label for="r_day">날짜<input id="r_day" type="date"></label><label for="r_type">종류<select id="r_type">${Object.keys(LEAVE).map(k => `<option>${k}</option>`).join('')}</select></label><label class="full" for="r_note">사유<input id="r_note" placeholder="예: 본인 요청, 구두 승인 받음"></label><button class="go full">넣기</button><small class="full">결재 없이 바로 확정되고 본인에게 알림이 갑니다. 고치려면 그 휴가 문서를 열어 회수한 뒤 다시 넣습니다.</small></form></section>
     <section class="sec"><h3>공휴일 ${hol.length}일</h3>${hol.map(([d, n]) => `<div class="pay"><span><strong>${esc(d)} (${wd(d)})</strong></span><span>${esc(n)}</span><button data-rmhol="${esc(d)}">빼기</button></div>`).join('')}<form class="form" id="holform" novalidate style="padding-top:14px"><label for="h_day">날짜<input id="h_day" type="date"></label><label for="h_name">이름<input id="h_name" placeholder="예: 창립기념일, 임시공휴일"></label><button class="go full">공휴일 더하기</button></form></section>
     <section class="sec"><h3>부여·조정 이력</h3>${D.ledger.slice(0, 40).map(g => `<p style="padding:10px 4px;border-bottom:1px solid var(--line)">${kst(g.at)} ${esc(M(g.email).name)} ${g.year}년 ${g.kind} ${Number(g.days) > 0 ? '+' : ''}${Number(g.days)}일${g.note ? ', ' + esc(g.note) : ''}${g.by ? ` (${esc(M(g.by).name)})` : ''}</p>`).join('') || '<p class="none">아직 넣은 내용이 없습니다.</p>'}</section>
@@ -234,9 +266,9 @@ const V = {
     <section class="sec"><h3>드라이브 보관</h3><p style="padding:14px 0">매일 사본을 만들고 첨부를 드라이브로 옮기는 스크립트가 쓰는 열쇠입니다. 모든 결재 내용을 읽을 수 있으니 스크립트 속성에만 넣으십시오. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p><button data-backkey>보관 열쇠 새로 만들기</button>${backKey ? `<div class="act"><input readonly aria-label="새 보관 열쇠" value="${esc(backKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다.</p>` : ''}</section>` : ''}`;
   },
   member() {
-    const m = D.members.find(x => x.email === sub) || { active: true, role: 'staff', company: 'WK' }, u = m.email ? leaveUse(m.email) : {};
+    const m = D.members.find(x => x.email === sub) || { active: true, role: 'staff', company: 'WK' };
     const s = (n, l, o, c) => `<label for="${n}">${l}<select id="${n}">${o.map(([a, b]) => `<option value="${a}" ${a === c ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></label>`;
-    return `<button data-tab="set">설정으로</button><br><br><form class="form" id="memberform" novalidate><label for="m_name">이름<input id="m_name" value="${esc(m.name)}"></label><label for="m_email">WK 메일<input id="m_email" type="email" value="${esc(m.email)}" ${m.email ? 'readonly' : ''}></label>${s('m_company', '소속 회사', D.companies.map(c => [c.code, c.name]), m.company)}<label for="m_dept">부서<input id="m_dept" value="${esc(m.dept)}"></label><label for="m_joined">입사일<input id="m_joined" type="date" value="${esc(m.joined ?? '')}"></label>${s('m_role', '권한', [['staff', '직원'], ['support', '경영지원 (모든 지급 건과 공개 문서, 이체 처리)'], ['admin', '관리자 (설정 변경)']], m.role)}<label for="m_total">올해 연차 일수<input id="m_total" inputmode="decimal" value="${esc(u.total ?? '')}"></label>${s('m_active', '사용', [['true', '사용'], ['false', '사용 중지 (퇴사)']], String(m.active))}<button class="go full">저장</button></form>`;
+    return `<button data-tab="set">설정으로</button><br><br><form class="form" id="memberform" novalidate><label for="m_name">이름<input id="m_name" value="${esc(m.name)}"></label><label for="m_email">WK 메일<input id="m_email" type="email" value="${esc(m.email)}" ${m.email ? 'readonly' : ''}></label>${s('m_company', '소속 회사', D.companies.map(c => [c.code, c.name]), m.company)}<label for="m_dept">부서<input id="m_dept" value="${esc(m.dept)}"></label><label for="m_joined">입사일<input id="m_joined" type="date" value="${esc(m.joined ?? '')}"></label>${s('m_role', '권한', [['staff', '직원'], ['support', '경영지원 (모든 지급 건과 공개 문서, 이체 처리)'], ['admin', '관리자 (설정 변경)']], m.role)}${s('m_active', '사용', [['true', '사용'], ['false', '사용 중지 (퇴사)']], String(m.active))}<button class="go full">저장</button></form>`;
   },
   doc() {
     const d = D.docs.find(x => x.id === open), agree = turn(d)?.role === '합의', fx = fixedBy(d), src = d.amends && D.docs.find(x => x.id === d.amends), r = [];
@@ -314,6 +346,9 @@ function field(t) {
   else if (t.type === 'file') F.files = [...t.files];
   else F[t.id] = t.value;
 }
+document.addEventListener('input', e => { const g = e.target.dataset, k = g.gd || g.gn, a = g.ad || g.an; if (a) { const v = G.a[a] = G.a[a] || {}; v[g.ad ? 'd' : 'n'] = e.target.value; return; } if (!k) return; const x = G.v[k] = G.v[k] || {}; x[g.gd ? 'd' : 'n'] = e.target.value; const u = leaveUse(k, F.gy || today().slice(0, 4)), n = numOf(x.d) || 0, c = document.querySelector(`[data-gleft="${CSS.escape(k)}"]`); if (c) c.textContent = n ? n1((u.total || 0) - u.used + n) : ''; });
+document.addEventListener('focusout', e => { const k = e.target.dataset?.gj; if (!k || (M(k).joined || '') === e.target.value || !e.target.validity.valid) return; run(() => rpc('set_joined', { p_email: k, p_day: e.target.value || null }), `${M(k).name}님의 입사일을 저장했습니다.`); });
+document.addEventListener('change', e => { const k = e.target.dataset?.aon; if (k) { (G.a[k] = G.a[k] || {}).off = !e.target.checked; draw(); } });
 document.addEventListener('input', e => { if (e.target.closest('#form')) { field(e.target); if ($('after')) $('after').textContent = leaveAfter(); } });
 document.addEventListener('change', e => {
   const t = e.target;
@@ -328,10 +363,9 @@ document.addEventListener('submit', e => {
   e.preventDefault(); if (e.target.id === 'form') submit();
   else if (e.target.id === 'find') { q = $('q').value; draw(); }
   else if (e.target.id === 'oldfind') { O.q = $('oq').value; O.year = $('oy').value; O.page = 0; run(C.ask && /\S\s+\S/.test(O.q) ? askLoad : oldLoad); }
-  else if (e.target.id === 'grantform') { F.gy = $('g_year').value.trim(); run(() => rpc('grant_leave', { p_email: $('g_email').value, p_year: +$('g_year').value, p_days: Number($('g_days').value), p_kind: $('g_kind').value, p_note: $('g_note').value }), '연차 일수를 넣었습니다.'); }
   else if (e.target.id === 'recform') { const [k, h] = LEAVE[$('r_type').value]; run(() => rpc('record_leave', { p: { email: $('r_email').value, note: $('r_note').value, leave_days: $('r_day').value ? [{ day: $('r_day').value, kind: k, hours: h }] : [] } }).then(calendar), '휴가를 넣었습니다.'); }
   else if (e.target.id === 'holform') run(() => { if (!$('h_day').value || !$('h_name').value.trim()) throw new Error('날짜와 이름을 적어 주십시오.'); return rpc('set_holiday', { p_day: $('h_day').value, p_name: $('h_name').value }); }, '공휴일을 더했습니다.');
-  else run(async () => { await rpc('save_member', { p: { email: $('m_email').value, name: $('m_name').value, company: $('m_company').value, dept: $('m_dept').value, joined: $('m_joined').value, role: $('m_role').value, active: $('m_active').value === 'true', leave_total: $('m_total').value.trim() } }); tab = 'set'; }, '저장했습니다.');
+  else run(async () => { await rpc('save_member', { p: { email: $('m_email').value, name: $('m_name').value, company: $('m_company').value, dept: $('m_dept').value, joined: $('m_joined').value, role: $('m_role').value, active: $('m_active').value === 'true' } }); tab = 'set'; }, '저장했습니다.');
 });
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || busy) return; const s = b.dataset, d = D?.docs.find(x => x.id === open), memo = () => $('memo').value;
@@ -366,6 +400,16 @@ document.addEventListener('click', async e => {
   if (s.load) { const l = D.lines[+s.load], ok = usable(l.line); F.line = ok.length ? ok : undefined; say(ok.length < l.line.length ? '사용이 중지된 사람을 빼고 불러왔습니다.' : `「${l.name}」 결재선을 불러왔습니다.`); return draw(); }
   if (s.addstep) { F.line = order([...lineNow(), { email: '', role: s.addstep }]); return draw(); }
   if (s.paid) { if (armed !== s.paid) { armed = s.paid; return draw(); } armed = ''; return run(() => rpc('mark_paid', { p_payment: +s.paid }), '이체 완료로 표시했습니다.'); }
+  if (s.gy) { F.gy = s.gy; G.v = {}; G.bad = ''; return draw(); }
+  if (s.gmode) { G.mode = s.gmode; G.v = {}; G.bad = ''; return draw(); }
+  if (s.gwho) { G.who = G.who === s.gwho ? '' : s.gwho; return draw(); }
+  if ('gback' in s) { G.check = ''; return draw(); }
+  if ('acheck' in s) { const l = aList(), odd = l.find(x => oddDay(x.days) || x.days < 0), why = l.find(x => x.days !== x.calc && !x.note); G.at = 'auto';
+    G.bad = !l.length ? '확정할 연차를 한 건 이상 골라 주십시오.' : odd ? `${M(odd.email).name}님의 일수를 확인해 주십시오. 0에서 60일까지, 1시간(0.125일) 단위로 적습니다.` : why ? `${M(why.email).name}님은 계산한 일수와 다릅니다. 사유를 적어 주십시오.` : ''; G.check = G.bad ? '' : 'auto'; return draw(); }
+  if ('asave' in s) { const l = aList(); G.check = ''; return run(async () => { await rpc('confirm_leave', { p: l }); G.a = {}; }, `연차 ${l.length}건을 확정했습니다.`); }
+  if ('gcheck' in s) { const l = gList(), odd = l.find(x => !x.d || oddDay(x.d)), why = l.find(x => !x.note); G.at = 'adj';
+    G.bad = !l.length ? '조정할 일수를 한 명 이상 적어 주십시오.' : odd ? `${M(odd.email).name}님의 일수를 확인해 주십시오. 0이 아닌 숫자로 60일까지, 1시간(0.125일) 단위로 적습니다.` : why ? `${M(why.email).name}님의 조정 사유를 적어 주십시오.` : ''; G.check = G.bad ? '' : 'adj'; return draw(); }
+  if ('gsave' in s) { const y = +(F.gy || today().slice(0, 4)), l = gList(); G.check = ''; return run(async () => { for (const x of l) { await rpc('grant_leave', { p_email: x.email, p_year: y, p_days: x.d, p_kind: '조정', p_note: x.note }); delete G.v[x.email]; } }, `${l.length}명의 연차를 조정했습니다.`); }
   if (s.ly) { F.ly = s.ly; return draw(); }
   if (s.rel) return run(async () => { const h = (await rpc('old_search', { p_q: s.rel, p_year: null, p_page: 0 })).rows.find(x => x.doc_no === s.rel); if (!h) throw new Error('볼 수 없는 문서이거나 옮겨 오지 않은 문서입니다.'); O.doc = await rpc('old_doc', { p_id: h.id }); }).then(() => scrollTo(0, 0));
   if (s.oldpic) { const i = +s.oldpic, f = O.doc.images[i]; return fromDrive(f.name, { p_old: true, p_id: O.doc.id, p_idx: O.doc.files.length + i }); }
