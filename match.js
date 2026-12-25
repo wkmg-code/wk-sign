@@ -13,6 +13,12 @@ const Sheet = (() => {
       for (const f of [(b, s) => s.day === b.at.slice(0, 10) && s.account === b.account, (b, s) => s.day === b.at.slice(0, 10), (b, s) => gap(s.day, b.at.slice(0, 10)) <= 3]) for (const b of rows) { if (got.has(b.id)) continue; const l = free.get(`${b.company}|${b.amount}`) || [], i = l.findIndex(s => f(b, s)); if (i >= 0) got.set(b.id, l.splice(i, 1)[0]); }
       return rows.map(b => { const s = got.get(b.id); return s ? { ...b, who: s.payee, detail: s.detail === s.payee || s.detail === '-' ? '' : s.detail, dept: s.dept, nos: nos(`${s.payee} ${s.detail}`) } : { ...b, nos: [] }; });
     },
+    // 통장 탭의 기간 안인데 통장 줄이 없는 시트 줄. 통장 탭에 빠진 날이 있을 때 생긴다.
+    only(rows, dir, sheet, last) {
+      const pool = new Map(); rows.forEach(b => { const k = `${b.company}|${b.amount}`; pool.set(k, [...(pool.get(k) || []), b.at.slice(0, 10)]); });
+      return sheet.filter(s => s.dir === dir && last && s.day <= last.slice(0, 10) && /^신한 \d/.test(s.account)).filter(s => { const l = pool.get(`${s.company}|${s.amount}`) || [], i = l.findIndex(d => gap(d, s.day) <= 3); if (i >= 0) l.splice(i, 1); return i < 0; })
+        .map(s => ({ id: 's' + s.n, only: true, account: s.account, company: s.company, at: s.day, amount: s.amount, memo: '', who: s.payee, detail: s.detail === s.payee || s.detail === '-' ? '' : s.detail, dept: s.dept, nos: nos(`${s.payee} ${s.detail}`), cands: [], link: null }));
+    },
     // 통장 내역이 끝난 날 뒤의 줄은 예정이다
     plan: (sheet, last) => sheet.filter(s => last && s.day > last.slice(0, 10)).map(s => ({ ...s, who: s.payee, at: s.day, state: 'plan', nos: nos(`${s.payee} ${s.detail}`) })),
   };
@@ -43,6 +49,12 @@ const Match = (() => {
     });
     // 여러 번에 나누어 보낸 문서는 한 번이라도 짝이 있으면 뺀다. 「확인 필요」의 후보로 남은 문서도 아직 없다고 하지 않는다.
     rows.forEach(b => { if (b.state === 'check') b.cands.filter(c => c.name).forEach(c => hit.add(c.doc_no)); });
+    const left = r.docs.filter(d => !hit.has(d.doc_no));
+    Sheet.only(r.rows, 'out', sheet, r.last).forEach(b => {
+      const tg = b.nos.map(k => tag.get(k)).filter(Boolean), w = core(b.who), same = left.filter(d => +d.amount === b.amount && d.company === b.company && !hit.has(d.doc_no)), d = tg[0] || same.find(x => w && x.title.replace(/\s/g, '').toLowerCase().includes(w)) || (same.length === 1 && b.amount % 1000 ? same[0] : null);
+      (tg.length ? tg : d ? [d] : []).forEach(x => hit.add(x.doc_no)); const own = MOVE.test(b.who) || /계좌간 ?이동/.test(b.detail);
+      rows.push({ ...b, state: own ? 'skip' : 'only', doc: d, docs: tg.length ? tg : undefined, note: own ? '회사 계좌 사이의 이동 (통장 탭에는 없음)' : '' });
+    });
     const plan = Sheet.plan(sheet, r.last), when = d => plan.find(s => s.dir === 'out' && s.nos.includes(d.doc_no));
     return { rows, plan: plan.map(s => ({ ...s, doc: s.nos.map(k => tag.get(k)).find(Boolean) })), open: r.docs.filter(d => !hit.has(d.doc_no)).map(d => { const s = when(d); return s ? { ...d, note: `${md(s.day)}에 ${s.amount.toLocaleString('ko-KR')}원 지급 예정으로 시트에 적혀 있음` } : d; }) };
   };
@@ -58,9 +70,9 @@ const MatchIn = (() => {
   // 합이 want가 되는 가장 작은 묶음(세 건까지)
   const pick = (l, want) => { for (const a of l) if (+a.amount === want) return [a]; for (let i = 0; i < l.length; i++) for (let j = i + 1; j < l.length; j++) { const s = +l[i].amount + +l[j].amount; if (s === want) return [l[i], l[j]]; for (let k = j + 1; k < l.length; k++) if (s + +l[k].amount === want) return [l[i], l[j], l[k]]; } return null; };
   return (r, sheet = []) => {
-    r = { ...r, rows: Sheet.join(r.rows, 'in', sheet) };
+    r = { ...r, rows: [...Sheet.join(r.rows, 'in', sheet), ...Sheet.only(r.rows, 'in', sheet, r.rows.reduce((t, b) => b.at > t ? b.at : t, ''))] };
     const day = (d, n) => new Date(Date.parse(d) + n * 864e5).toISOString().slice(0, 10), owner = new Map();
-    const rows = r.rows.map(b => ({ ...b, state: b.link ? (b.link.doc_no ? 'in' : 'iskip') : OWN.test(b.memo) || SHOP.test(b.memo) ? 'iskip' : 'free', fixed: !!b.link, note: b.link?.note || (b.link ? '' : OWN.test(b.memo) ? '회사 계좌 사이의 이동' : SHOP.test(b.memo) ? '쇼핑몰·결제사 정산, 이자' : '') }));
+    const rows = r.rows.map(b => ({ ...b, state: b.link ? (b.link.doc_no ? 'in' : 'iskip') : OWN.test(b.memo || b.who) || SHOP.test(b.memo || b.who) ? 'iskip' : 'free', fixed: !!b.link, note: b.link?.note || (b.link ? '' : OWN.test(b.memo || b.who) ? '회사 계좌 사이의 이동' : SHOP.test(b.memo || b.who) ? '쇼핑몰·결제사 정산, 이자' : '') + (b.only ? ' (통장 탭에는 없음)' : '') }));
     const docs = r.docs.map(d => {
       const txt = norm(d.body), it = items(d), got = rows.filter(b => b.link?.doc_no === d.doc_no); let left = [...it];
       got.forEach(b => { const i = left.indexOf(+b.amount); if (i >= 0) left.splice(i, 1); });
@@ -73,4 +85,4 @@ const MatchIn = (() => {
     return { rows, docs };
   };
 })();
-if (typeof module !== 'undefined') module.exports = Object.assign(Match, { MatchIn, Sheet });
+Object.assign(Match, { MatchIn, Sheet }); globalThis.WKMatch = Match; if (typeof module !== 'undefined') module.exports = Match;
