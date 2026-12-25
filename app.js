@@ -25,9 +25,19 @@ const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '�
 const oldLoad = async () => { O.f = null; O.data = await rpc('old_search', { p_q: O.q, p_year: O.year ? +O.year : null, p_page: O.page }); };
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 // 게시할 때마다 버전과 날짜를 올린다. 푸터에 보인다.
-const VER = ['0.22', '2026-12-25'];
+const VER = ['0.23', '2026-12-25'];
 $('foot').textContent = `WK마케팅그룹  |  WK Sign 버전 ${VER[0]} (${VER[1]})`;
 const C = window.WK_CONFIG || {};
+// 새 버전이 게시되면 스스로 새 화면으로 바꾼다. 기안을 쓰는 중이면 바꾸지 않고 알리기만 한다. index.html의 ?v= 숫자가 기준이다.
+let seen = VER[0];
+async function fresh() {
+  try {
+    const v = /app\.js\?v=([\d.]+)/.exec(await (await fetch('index.html?t=' + Date.now(), { cache: 'no-store' })).text())?.[1]; if (!v || v === VER[0] || new URLSearchParams(location.search).get('r') === v) return;
+    if (tab === 'new' || document.activeElement?.matches('input,textarea,select')) { if (seen !== v) { seen = v; say('새 버전이 나왔습니다. 쓰던 것을 마친 뒤 화면을 새로 고쳐 주십시오.'); } return; }
+    location.replace(location.pathname + '?r=' + v + location.hash);
+  } catch { /* 인터넷이 끊긴 때는 다음에 다시 본다 */ }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) fresh(); }); setInterval(fresh, 300000); setTimeout(fresh, 3000);
 // 휴가가 승인되거나 회수되면 회사 캘린더를 바로 맞춘다. 실패해도 매일 보관 작업이 다시 맞춘다.
 const calendar = () => { if (C.files) fetch(C.files + '?leave=1', { mode: 'no-cors' }).catch(() => {}); };
 const onDrive = async f => (await db.from('drive_files').select('drive_id,moved_at').eq('attachment_id', f.id).maybeSingle()).data;
@@ -156,12 +166,14 @@ function leaveRows(y, who = D.me) {
   let left = 0; return [...g, ...c].sort((p, q) => p.first - q.first || (p.day < q.day ? -1 : p.day > q.day ? 1 : 0)).map(r => ({ ...r, left: left += r.d })).reverse();
 }
 const leaveAfter = () => {
+  if (me().no_leave) return '';
   const l = ldays().filter(x => x.day), y = l[0]?.day.slice(0, 4) || LY(), u = leaveUse(D.me, y), d = l.filter(x => x.day.startsWith(y) && LEAVE[x.type || '연차'][0] === '연차').reduce((s, x) => s + LEAVE[x.type || '연차'][1] / 8, 0);
   return !l.length ? '' : !d ? '이번 신청은 연차에서 빠지지 않습니다.' : u.total === null ? `이번 신청 ${n1(d)}일` : `이번 신청 ${n1(d)}일, 신청 후 ${n1(u.total - u.used - d)}일 남음${u.total - u.used - d < 0 ? ' (연차 초과)' : ''}`;
 };
 const leaveTable = (l, none) => `<div class="tw" tabindex="0" role="region" aria-label="휴가 발생과 사용 내역"><table class="lvt"><thead><tr><th>날짜</th><th>내용</th><th class="n">일수</th><th class="n">잔여</th></tr></thead><tbody>${l.map(r => `<tr><td><span class="nb">${esc(r.day)}</span></td><td>${r.doc && D.docs.some(d => d.id === r.doc) ? `<button type="button" class="ln2" data-open="${r.doc}">${esc(r.what)}</button>` : esc(r.what)}${r.note ? `<br><small>${esc(r.note)}</small>` : ''}</td><td class="n">${r.d ? sg(r.d) : '-'}</td><td class="n">${none ? '-' : n1(r.left) + '일'}</td></tr>`).join('')}</tbody></table></div>`;
 // 연차 부여: 시스템이 입사일로 계산해 올리고, 경영지원이 줄마다 확정한다. 확정한 뒤의 수정은 차이만큼 조정 줄로 남는다.
 const G = { mode: '입사일', v: {}, a: {}, who: '', check: '', bad: '' };
+const hasLeave = m => m.active && !m.no_leave;
 const canGrant = () => me().role === 'support', numOf = x => Number(String(x ?? '').replace('−', '-').trim()), dkey = x => x.email + '|' + x.kind + '|' + x.day;
 const kindSay = x => x.kind === '정기' ? `${x.day.slice(0, 4)}년 정기 연차` : '1개월 개근 연차';
 const gList = () => Object.entries(G.v).filter(([, x]) => String(x.d || '').trim()).map(([email, x]) => ({ email, d: numOf(x.d), note: (x.n || '').trim() }));
@@ -170,9 +182,9 @@ function autoBox() {
   const now = +today().slice(0, 4), dec = today().slice(5, 7) === '12', due = D.auto.due, first = Math.max(2027, now), yrs = [...new Set([first, ...(dec ? [Math.max(2027, now + 1)] : [])])];
   const y = yrs.includes(+G.ay) ? +G.ay : due.length ? first : yrs[yrs.length - 1], ok = canGrant();
   const net = g => Number(g.days) + D.ledger.filter(x => +x.ref === +g.id).reduce((t, x) => t + Number(x.days), 0);
-  const wait = [...due, ...(dec || now < 2027 ? D.auto.next : [])].filter(x => +x.day.slice(0, 4) === y), done = D.ledger.filter(g => g.day && +g.year === y && M(g.email)?.active !== false);
+  const wait = [...due, ...(dec || now < 2027 ? D.auto.next : [])].filter(x => +x.day.slice(0, 4) === y), done = D.ledger.filter(g => g.day && +g.year === y && !M(g.email).no_leave && M(g.email).active !== false);
   const rows = [...wait.map(x => ({ ...x, d: Number(x.days) })), ...done.map(g => ({ ...g, d: net(g), why: g.note, done: 1 }))].sort((p, q) => !!p.done - !!q.done || (p.day < q.day ? -1 : p.day > q.day ? 1 : 0) || (M(p.email).name < M(q.email).name ? -1 : 1));
-  const none = D.members.filter(m => m.active && !m.joined), nm = x => esc(M(x.email).name);
+  const none = D.members.filter(m => hasLeave(m) && !m.joined), nm = x => esc(M(x.email).name);
   const act = x => !x.done ? (ok ? `<button type="button" class="go" data-aok="${esc(dkey(x))}" aria-label="${nm(x)} ${n1(x.d)}일 확정">확정</button>` : '<span class="st on">확정 전</span>')
     : `<span class="st">확정됨</span>${ok && +G.ed !== +x.id ? ` <button type="button" data-aed="${x.id}" aria-label="${nm(x)} 연차 수정">수정</button>` : ''}`;
   const form = x => { const v = G.a[x.id] || {}; return `<tr class="hist"><td colspan="4"><div class="edl"><label>${nm(x)}님의 일수<input data-ad="${x.id}" inputmode="decimal" autocomplete="off" value="${esc(v.d ?? n1(x.d))}"></label><label class="wide">수정 사유<input data-an="${x.id}" autocomplete="off" placeholder="예: 휴직 기간 반영" value="${esc(v.n ?? '')}"></label><button type="button" data-aca>취소</button><button type="button" class="go" data-asv="${x.id}">수정 저장</button></div>${G.bad && G.at === 'edit' ? `<p class="err" role="alert">${esc(G.bad)}</p>` : ''}</td></tr>`; };
@@ -182,7 +194,7 @@ function autoBox() {
     ${none.length ? `<p class="note">입사일이 없어 계산하지 못한 직원 ${none.length}명: ${esc(none.map(m => m.name).join(', '))}. 휴가가 따로 없는 직원은 비워 두면 됩니다.</p>` : ''}</section>`;
 }
 function grantBox() {
-  const now = +today().slice(0, 4), y = F.gy || String(now), act = D.members.filter(m => m.active), adj = G.mode === '조정' && canGrant(), ck = G.check === 'adj', l = gList();
+  const now = +today().slice(0, 4), y = F.gy || String(now), act = D.members.filter(hasLeave), adj = G.mode === '조정' && canGrant(), ck = G.check === 'adj', l = gList();
   const years = [...new Set([now + 1, now, +y])].sort((p, q) => q - p), tab2 = (k, v, on, t) => `<button type="button" data-${k}="${v}" aria-pressed="${on}" ${ck ? 'disabled' : ''}>${t}</button>`;
   const row = m => { const u = leaveUse(m.email, y), none = u.total === null, x = G.v[m.email] || {}, add = numOf(x.d) || 0, h = leaveRows(y, m.email);
     return `<tr class="${G.who === m.email ? 'sel' : ''}"><td><button type="button" class="ln2" data-gwho="${esc(m.email)}" aria-expanded="${G.who === m.email}">${esc(m.name)}</button><br><small>${esc(CO(m.company))}</small></td>
@@ -196,6 +208,7 @@ function grantBox() {
     ${!adj ? '' : ck ? `<div class="note gc"><p><b>${l.length}명의 ${y}년 연차를 조정합니다.</b> 확정하면 고치거나 지울 수 없습니다.</p><div class="act"><button type="button" data-gback>다시 고치기</button><button type="button" class="go" data-gsave>확정</button></div></div>` : '<div class="act"><button type="button" class="go" data-gcheck>입력한 내용 확인하기</button></div>'}</section>`;
 }
 function leaveTop() {
+  if (me().no_leave) return '';
   const now = today().slice(0, 4), y = LY(), u = leaveUse(D.me, y), c = D.cal.filter(l => l.email === D.me && l.kind === '연차' && l.day.startsWith(y)), sum = f => c.filter(f).reduce((s, l) => s + Number(l.hours) / 8, 0), t = today();
   const used = sum(l => l.status !== '진행' && l.day <= t), wait = u.used - used, none = u.total === null, rows = leaveRows(y), years = [...new Set([+now + 1, +now, ...D.ledger.filter(x => x.email === D.me).map(x => +x.year), ...D.cal.filter(l => l.email === D.me).map(l => +l.day.slice(0, 4))])].sort((p, q) => q - p);
   const table = l => leaveTable(l, none);
@@ -242,12 +255,12 @@ const V = {
     ${lineForm(pay && !card ? `계좌이체 건은 ${esc(M(fin).name)}님이 마지막 결재자여야 합니다.` : '')}<button class="go full">결재 올리기</button><small class="full">쓰던 내용은 이 기기에 임시로 남습니다(첨부 제외). 올린 뒤에는 고칠 수 없으니 금액과 받는 곳을 한 번 더 확인하십시오. <button type="button" data-clear>쓰던 내용 비우기</button></small></form>${kind === 'leave' ? leaveBottom() : ''}`;
   },
   lv() {
-    const y = F.gy || today().slice(0, 4), act = D.members.filter(m => m.active), opt = act.map(m => `<option value="${esc(m.email)}">${esc(m.name)}</option>`).join(''), hol = Object.entries(D.holidays).filter(([d]) => d >= today()).sort();
+    const y = F.gy || today().slice(0, 4), act = D.members.filter(hasLeave), opt = act.map(m => `<option value="${esc(m.email)}">${esc(m.name)}</option>`).join(''), hol = Object.entries(D.holidays).filter(([d]) => d >= today()).sort();
     return `${admTop()}
     ${autoBox()}${grantBox()}
     <section class="sec"><h3>직원 휴가 대신 넣기</h3><form class="form" id="recform" novalidate style="padding-top:14px"><label for="r_email">직원<select id="r_email">${opt}</select></label><label for="r_day">날짜<input id="r_day" type="date"></label><label for="r_type">종류<select id="r_type">${Object.keys(LEAVE).map(k => `<option>${k}</option>`).join('')}</select></label><label class="full" for="r_note">사유<input id="r_note" placeholder="예: 본인 요청, 구두 승인 받음"></label><button class="go full">넣기</button><small class="full">결재 없이 바로 확정되고 본인에게 알림이 갑니다. 고치려면 그 휴가 문서를 열어 회수한 뒤 다시 넣습니다.</small></form></section>
     <section class="sec"><h3>공휴일 ${hol.length}일</h3>${hol.map(([d, n]) => `<div class="pay"><span><strong>${esc(d)} (${wd(d)})</strong></span><span>${esc(n)}</span><button data-rmhol="${esc(d)}">빼기</button></div>`).join('')}<form class="form" id="holform" novalidate style="padding-top:14px"><label for="h_day">날짜<input id="h_day" type="date"></label><label for="h_name">이름<input id="h_name" placeholder="예: 창립기념일, 임시공휴일"></label><button class="go full">공휴일 더하기</button></form></section>
-    <section class="sec"><h3>부여·조정 이력</h3>${D.ledger.slice(0, 40).map(g => `<p style="padding:10px 4px;border-bottom:1px solid var(--line)">${kst(g.at)} ${esc(M(g.email).name)} ${g.year}년 ${g.kind} ${Number(g.days) > 0 ? '+' : ''}${Number(g.days)}일${g.note ? ', ' + esc(g.note) : ''}${g.by ? ` (${esc(M(g.by).name)})` : ''}</p>`).join('') || '<p class="none">아직 넣은 내용이 없습니다.</p>'}</section>
+    <section class="sec"><h3>부여·조정 이력</h3>${D.ledger.filter(g => !M(g.email).no_leave).slice(0, 40).map(g => `<p style="padding:10px 4px;border-bottom:1px solid var(--line)">${kst(g.at)} ${esc(M(g.email).name)} ${g.year}년 ${g.kind} ${Number(g.days) > 0 ? '+' : ''}${Number(g.days)}일${g.note ? ', ' + esc(g.note) : ''}${g.by ? ` (${esc(M(g.by).name)})` : ''}</p>`).join('') || '<p class="none">아직 넣은 내용이 없습니다.</p>'}</section>
     <section class="sec"><h3>휴가 문서</h3>${D.cal.filter(l => l.doc).filter((l, i, a) => a.findIndex(x => x.doc === l.doc) === i).reverse().slice(0, 40).map(l => `<button class="doc" data-open="${l.doc}"><strong>${esc(M(l.email).name)}</strong><span class="r">${esc(l.day)}</span><small>${esc(l.kind)}</small><span class="st r">${esc(l.status)}</span></button>`).join('') || '<p class="none">휴가 문서가 없습니다.</p>'}</section>`;
   },
   send() {
@@ -271,7 +284,7 @@ const V = {
     ${last ? `<div class="act"><button data-oldpage="${O.page - 1}" ${O.page ? '' : 'disabled'}>이전</button><span style="align-self:center">${O.page + 1} / ${last + 1}</span><button data-oldpage="${O.page + 1}" ${O.page < last ? '' : 'disabled'}>다음</button></div>` : ''}</section><p class="sub" style="padding-top:18px">${me().see_old || me().role !== 'staff' ? '과거 품의를 전부 보고 있습니다.' : '본인이 기안했거나 결재·참조한 문서와, 나중에 참조로 더해진 문서만 보입니다.'}</p>`;
   },
   mem() { return me().role !== 'admin' ? V.lv() : `${admTop()}<section class="sec"><h3>회사별 최종 결재자</h3><div class="form" style="padding-top:14px">${D.companies.map(c => `<label for="fin_${esc(c.code)}">${esc(c.name)}<select id="fin_${esc(c.code)}" data-fin="${esc(c.code)}">${D.members.filter(m => m.active).map(m => `<option value="${esc(m.email)}" ${D.final[c.code] === m.email ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>`).join('')}</div></section>
-    <section class="sec"><h3>직원 ${D.members.length}명</h3>${D.members.map(m => { const u = leaveUse(m.email); return `<button class="doc" data-member="${esc(m.email)}"><strong>${esc(m.name)}</strong><span class="r">연차 ${u.total ?? '미등록'}</span><small>${esc(CO(m.company))}, ${esc(m.dept)}, ${esc(m.email)}</small><span class="st r">${m.active ? { staff: '직원', support: '경영지원', admin: '관리자' }[m.role] : '사용 중지'}</span></button>`; }).join('')}<br><button data-member="">직원 추가</button></section>
+    <section class="sec"><h3>직원 ${D.members.length}명</h3>${D.members.map(m => { const u = leaveUse(m.email); return `<button class="doc" data-member="${esc(m.email)}"><strong>${esc(m.name)}</strong><span class="r">${m.no_leave ? '' : `연차 ${u.total ?? '미등록'}`}</span><small>${esc(CO(m.company))}, ${esc(m.dept)}, ${esc(m.email)}</small><span class="st r">${m.active ? { staff: '직원', support: '경영지원', admin: '관리자' }[m.role] : '사용 중지'}</span></button>`; }).join('')}<br><button data-member="">직원 추가</button></section>
     <section class="sec"><h3>전체 기안 열람</h3><p style="padding:14px 0 0">검은 단추로 표시된 사람은 전부 볼 수 있습니다. 누르면 켜고 끕니다. 그 밖의 직원은 본인이 기안했거나 결재·참조한 것만 봅니다.</p>
     <p class="sub" style="padding:16px 0 8px">새 기안 전체 (비공개 제외). 경영지원은 늘 봅니다.</p><div class="kinds">${D.members.filter(m => m.active && m.role !== 'support').map(m => `<button data-seeall="${esc(m.email)}" aria-pressed="${m.see_all}">${esc(m.name)}</button>`).join('')}</div>
     <p class="sub" style="padding:0 0 8px">하이웍스에서 옮겨 온 과거 기안 전체. 경영지원과 관리자는 늘 봅니다.</p><div class="kinds">${D.members.filter(m => m.active && m.role === 'staff').map(m => `<button data-seeold="${esc(m.email)}" aria-pressed="${m.see_old}">${esc(m.name)}</button>`).join('')}</div></section>`; },
@@ -295,13 +308,13 @@ const V = {
     const canRecall = (d.drafter === D.me && (d.status === '진행' || (d.kind === 'leave' && d.status === '완료' && !gone))) || (d.kind === 'leave' && staff() && ['진행', '완료'].includes(d.status));
     if (d.project) r.push(['귀속', d.project]);
     if (ccs(d).length) r.push(['참조', ccs(d).map(e => M(e).name).join(', ')]);
-    if (d.payments.length) r.push(['계정과목', d.account], ['결제 방법', d.pay_method]);
-    if (d.kind === 'leave') { r.push(['날짜', d.leave_days.map(l => `${l.day} ${l.kind}${Number(l.hours) < 8 ? ' ' + Number(l.hours) + '시간' : ''}`).join(', ')]); const u = leaveUse(d.drafter); if (u.total !== null) r.push(['남은 연차', (u.total - u.used) + '일' + (u.used > u.total ? ' (초과)' : '')]); }
-    for (const [l, k] of [['목적', 'goal'], ['내용', 'body'], ['특이사항', 'note']]) if (d[k]) r.push([l, d[k]]);
+    if (d.payments.length) r.push(...(d.account ? [['계정과목', d.account]] : []), ['결제 방법', d.pay_method]);
+    if (d.kind === 'leave') { r.push(['날짜', d.leave_days.map(l => `${l.day} ${l.kind}${Number(l.hours) < 8 ? ' ' + Number(l.hours) + '시간' : ''}`).join(', ')]); const u = leaveUse(d.drafter); if (u.total !== null && !M(d.drafter).no_leave) r.push(['남은 연차', (u.total - u.used) + '일' + (u.used > u.total ? ' (초과)' : '')]); }
+    for (const [l, k] of [['목적', 'goal'], ['내용', 'body'], ['특이사항', 'note']]) if (d[k] && !(k === 'body' && d.view)) r.push([l, d[k]]);
     if (d.seal) r.push(['지문', d.seal.slice(0, 16)]);
     if (d.secret) r.push(['공개 범위', d.payments.length ? '비공개 (기안자, 결재선, 참조자, 경영지원)' : '비공개 (기안자, 결재선, 참조자)']);
     return `<button data-back>목록으로</button>${docHead([KIND[kindOf(d)] + (d.amends ? ' 정정' : ''), CO(d.company)], d.title, [d.doc_no, kst(d.created_at), [M(d.drafter).name, M(d.drafter).dept].filter(Boolean).join(' '), d.status], total(d))}${d.amends ? `<p class="note">이 문서는 ${src ? `<button data-open="${src.id}">${esc(src.doc_no)}</button>` : '앞선 문서'}를 정정하는 문서입니다.</p>` : ''}${fx ? `<p class="note">이 문서는 <button data-open="${fx.id}">${esc(fx.doc_no)}</button>로 정정${fx.status === '완료' ? '되었습니다. 이 문서에서 아직 이체하지 않은 건은 이체하지 않습니다.' : ' 결재가 진행 중입니다. 끝날 때까지 남은 이체를 보류합니다.'}</p>` : ''}<article class="paper">${stamps([{ act: '기안', name: M(d.drafter).name, at: kstm(d.created_at), cls: 'did' }, ...d.approvers.map(a => { const now = d.status === '진행' && a.seq === d.step; return { act: a.decision || (now ? a.role + ' 차례' : a.role + ' 예정'), name: M(a.email).name, at: a.decided_at ? kstm(a.decided_at) : '', cls: now || ['반려', '반대'].includes(a.decision) ? 'now' : a.decision ? 'did' : '' }; })])}
-    <div class="body"><div class="fm">${r.map(([a, b]) => `<dl class="fr"><div><dt>${a}</dt><dd style="white-space:pre-wrap">${esc(b)}</dd></div></dl>`).join('')}</div></div>
+    <div class="body"><div class="fm">${r.map(([a, b]) => `<dl class="fr"><div><dt>${a}</dt><dd style="white-space:pre-wrap">${esc(b)}</dd></div></dl>`).join('')}</div>${d.view ? `<div style="margin-top:26px">${Paper.draw(d.view)}</div>` : ''}</div>
     ${d.payments.length ? `<section class="sec pays"><h3>지급 내역</h3>${d.payments.map(p => `<div class="pay"><span><strong>${esc(p.payee)}</strong><small>${isCard(d) ? '법인카드 결제' : esc(p.bank) + ', ' + esc(p.due) + '까지'}</small></span><b>${won(p.amount)}</b>${isCard(d) ? '' : p.paid_at ? '<span class="st">이체 완료</span>' : fx ? '<span class="st on">정정 문서 확인</span>' : me().role === 'support' && d.status === '완료' ? `<button class="go" data-paid="${p.id}">${armed === String(p.id) ? '한 번 더 누르면 확정 (되돌릴 수 없음)' : '이체 완료'}</button>` : '<span class="st on">이체 전</span>'}</div>`).join('')}</section>` : ''}</article>
     ${d.files.length ? `<section class="sec"><h3>첨부 ${d.files.length}개</h3>${d.files.map(f => fileRow(f.name, f.size ? (f.size < 1048576 ? Math.max(1, Math.round(f.size / 1024)) + 'KB' : (f.size / 1048576).toFixed(1) + 'MB') : '', `data-file="${esc(f.path)}"`)).join('')}</section>` : ''}
     <div class="act"><input id="memo" aria-label="의견" placeholder="${mine(d) ? `의견 (${agree ? '반대' : '반려'}할 때는 필수)` : '의견'}">${mine(d) ? `<button data-no>${agree ? '반대' : '반려'}</button><button class="go" data-ok>${agree ? '동의' : '승인'}</button>` : '<button data-comment>의견 남기기</button>'}</div>
