@@ -11,6 +11,7 @@ const ACC = ['컨설팅지출', '수수료비용', '복리후생비(야근식대
 const LEAVE = { '연차': ['연차', 8], '오전 반차': ['연차', 4], '오후 반차': ['연차', 4], '경조휴가': ['경조휴가', 8], '대체휴무': ['대체휴무', 8] };
 let db, D, tab = 'box', open = null, kind = 'gen', F = {}, errs = [], busy = false, sub = '', q = '', armed = '', aud = null, feedKey = '', backKey = '', O = { q: '', year: '', page: 0, data: null, doc: null };
 // 문장 검색: 서버의 AI가 문장을 조건으로만 바꾸고, 찾는 일은 데이터베이스가 내 권한으로 한다. AI를 못 쓰면 낱말 검색으로 넘어간다.
+async function askTest() { const { data, error } = await db.functions.invoke('ask', { body: { q: '작년 300만원 이상 인쇄비' } }); if (error || data?.error || data.filter?.min !== 3000000) throw new Error('열쇠는 저장되어 있으나 연결 시험에 실패했습니다: ' + (data?.error || '검색 서버가 답하지 않습니다.')); }
 async function askLoad() {
   const { data, error } = await db.functions.invoke('ask', { body: { q: O.q } }); if (error || data?.error) { O.f = null; say((data?.error || '문장 해석을 하지 못했습니다.') + ' 낱말로 찾았습니다.'); return easyLoad(); }
   O.f = data.filter; if (O.year) { O.f.from = O.year + '-01-01'; O.f.to = O.year + '-12-31'; } await askPage();
@@ -25,7 +26,7 @@ const askSay = f => [f.from || f.to ? `기간 ${f.from || '처음'}~${f.to || '�
 const oldLoad = async () => { O.f = null; O.data = await rpc('old_search', { p_q: O.q, p_year: O.year ? +O.year : null, p_page: O.page }); };
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 // 게시할 때마다 버전과 날짜를 올린다. 푸터에 보인다.
-const VER = ['0.23', '2026-12-25'];
+const VER = ['0.24', '2026-12-25'];
 $('foot').textContent = `WK마케팅그룹  |  WK Sign 버전 ${VER[0]} (${VER[1]})`;
 const C = window.WK_CONFIG || {};
 // 새 버전이 게시되면 스스로 새 화면으로 바꾼다. 기안을 쓰는 중이면 바꾸지 않고 알리기만 한다. index.html의 ?v= 숫자가 기준이다.
@@ -96,7 +97,7 @@ async function rpc(name, args) {
   if (error) throw new Error(error.message || '처리하지 못했습니다.');
   return data;
 }
-async function load() { const [a, c, w] = await Promise.all([rpc('load_all', {}), rpc('cc_all', {}), rpc('leave_due', {})]); a.auto = w || { due: [], next: [] }; a.docs.forEach(d => { d.later = c.filter(x => +x.doc_id === +d.id); }); D = a; }
+async function load() { const [a, c, w, k] = await Promise.all([rpc('load_all', {}), rpc('cc_all', {}), rpc('leave_due', {}), rpc('ask_on', {})]); C.ask = k; a.auto = w || { due: [], next: [] }; a.docs.forEach(d => { d.later = c.filter(x => +x.doc_id === +d.id); }); D = a; }
 async function run(job, done) {
   if (busy) return; busy = true; $('app').classList.add('busy');
   try { await job(); await load(); if (done) say(done); draw(); return true; }
@@ -292,7 +293,10 @@ const V = {
   set() {
     const adm = me().role === 'admin';
     return `${admTop()}<section class="sec"><h3>기록 점검</h3><p style="padding:14px 0">올린 문서의 내용과 이력이 올린 때와 같은지 전부 다시 계산해 봅니다.</p><button data-audit>지금 점검</button>${aud ? `<p style="padding-top:14px" class="${aud.bad_docs.length || aud.bad_rows || aud.gaps ? 'err' : ''}">${aud.bad_docs.length || aud.bad_rows || aud.gaps ? `이상이 있습니다. 내용이 달라진 문서 ${aud.bad_docs.length}건${aud.bad_docs.length ? ' (' + esc(aud.bad_docs.join(', ')) + ')' : ''}, 달라진 이력 ${aud.bad_rows}줄, 빠진 이력 ${aud.gaps}줄.` : `문서 ${aud.docs}건, 이력 ${aud.rows}줄이 모두 올린 때와 같습니다.`}${aud.head ? `<br><small>마지막 이력의 지문 ${esc(aud.head)}</small>` : ''}</p>` : ''}</section>
-    ${adm ? `<section class="sec"><h3>재무 시트 연결</h3><p style="padding:14px 0">재무 시트의 스크립트가 결재가 끝난 이체 건을 읽어 갈 때 쓰는 열쇠입니다. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p><button data-feedkey>열쇠 새로 만들기</button>${feedKey ? `<div class="act"><input readonly aria-label="새 열쇠" value="${esc(feedKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다. 재무 시트 스크립트 속성에만 넣고, 문서나 메일에는 적지 마십시오.</p>` : ''}</section>
+    ${adm ? `<section class="sec"><h3>문장 검색 (Claude API)</h3><p style="padding:14px 0">${C.ask ? '열쇠가 등록되어 있습니다. 과거 기안 조회에서 「작년에 김봉수가 올린 300만원 넘는 인쇄비」처럼 찾을 수 있습니다.' : '열쇠를 넣으면 과거 기안을 문장으로 찾을 수 있습니다. 지금은 금액, 기간, 회사, 기안자 조건과 낱말만 알아듣습니다.'} 모델은 Claude Haiku 5.5입니다. AI에는 질문 문장과 오늘 날짜, 직원·회사 이름만 보내고 기안 내용은 보내지 않습니다.</p>
+      <form class="act" id="askform" autocomplete="off"><input id="askkey" type="password" autocomplete="off" aria-label="Claude API 열쇠" placeholder="${C.ask ? '새 열쇠로 바꿀 때만 입력' : 'sk-ant-로 시작하는 열쇠'}"><button class="go">저장하고 시험</button></form>
+      <p class="sub">열쇠는 암호화해 보관하며 화면에 다시 보이지 않습니다.${C.ask ? ' <button type="button" data-asktest>연결 시험</button> <button type="button" data-askoff>열쇠 지우기</button>' : ''}</p></section>
+    <section class="sec"><h3>재무 시트 연결</h3><p style="padding:14px 0">재무 시트의 스크립트가 결재가 끝난 이체 건을 읽어 갈 때 쓰는 열쇠입니다. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p><button data-feedkey>열쇠 새로 만들기</button>${feedKey ? `<div class="act"><input readonly aria-label="새 열쇠" value="${esc(feedKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다. 재무 시트 스크립트 속성에만 넣고, 문서나 메일에는 적지 마십시오.</p>` : ''}</section>
     <section class="sec"><h3>드라이브 보관</h3><p style="padding:14px 0">매일 사본을 만들고 첨부를 드라이브로 옮기는 스크립트가 쓰는 열쇠입니다. 모든 결재 내용을 읽을 수 있으니 스크립트 속성에만 넣으십시오. 새로 만들면 이전 열쇠는 쓸 수 없게 됩니다.</p><button data-backkey>보관 열쇠 새로 만들기</button>${backKey ? `<div class="act"><input readonly aria-label="새 보관 열쇠" value="${esc(backKey)}"></div><p class="sub">이 화면을 벗어나면 다시 볼 수 없습니다.</p>` : ''}</section>
     <section class="sec"><h3>과거 기안 옮겨 넣기</h3><p style="padding:14px 0">하이웍스 백업을 변환한 파일(old_docs.json, 표 모양은 old_views.json)을 올립니다. 이미 있는 문서번호는 건너뛰고, 넣은 뒤에는 고치거나 지울 수 없습니다.</p><input id="oldfile" type="file" accept=".json,application/json" aria-label="과거 기안 파일"></section>` : ''}`;
   },
@@ -392,6 +396,7 @@ document.addEventListener('change', e => {
 document.addEventListener('submit', e => {
   e.preventDefault(); if (e.target.id === 'form') submit();
   else if (e.target.id === 'find') { q = $('q').value; draw(); }
+  else if (e.target.id === 'askform') { const v = $('askkey').value.trim(); if (!v) return say('열쇠를 넣어 주십시오.'); $('askkey').value = ''; run(async () => { await rpc('set_ask_key', { p_key: v }); await askTest(); }, '열쇠를 저장했고 연결도 확인했습니다.').then(ok => ok || load().then(draw)); }
   else if (e.target.id === 'oldfind') { O.q = $('oq').value; O.year = $('oy').value; O.page = 0; run(C.ask && /\S\s+\S/.test(O.q) ? askLoad : easyLoad); }
   else if (e.target.id === 'recform') { const [k, h] = LEAVE[$('r_type').value]; run(() => rpc('record_leave', { p: { email: $('r_email').value, note: $('r_note').value, leave_days: $('r_day').value ? [{ day: $('r_day').value, kind: k, hours: h }] : [] } }).then(calendar), '휴가를 넣었습니다.'); }
   else if (e.target.id === 'holform') run(() => { if (!$('h_day').value || !$('h_name').value.trim()) throw new Error('날짜와 이름을 적어 주십시오.'); return rpc('set_holiday', { p_day: $('h_day').value, p_name: $('h_name').value }); }, '공휴일을 더했습니다.');
@@ -399,7 +404,7 @@ document.addEventListener('submit', e => {
 });
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || busy) return; const s = b.dataset, d = D?.docs.find(x => x.id === open), memo = () => $('memo').value;
-  if ('out' in s) { await db.auth.signOut(); return location.reload(); }
+  if ('out' in s) { await db.auth.signOut({ scope: 'local' }); return location.reload(); }
   if ('ok' in s) return run(async () => { await rpc('decide', { p_doc: open, p_ok: true, p_note: memo() }); if (d.kind === 'leave') calendar(); open = null; }, turn(d).role === '합의' ? '동의했습니다.' : '승인했습니다.');
   if ('no' in s) return run(async () => { await rpc('decide', { p_doc: open, p_ok: false, p_note: memo() }); open = null; }, turn(d).role === '합의' ? '반대 의견을 남기고 다음 사람에게 넘겼습니다.' : '반려했습니다.');
   if ('comment' in s) return run(() => rpc('add_comment', { p_doc: open, p_note: memo() }), '의견을 남겼습니다.');
@@ -408,6 +413,8 @@ document.addEventListener('click', async e => {
     for (const f of d.files) { if (!f.sha256) continue; if ((await onDrive(f))?.moved_at) { far++; continue; } const { data, error } = await db.storage.from('files').download(f.path); if (error || await sha(await data.arrayBuffer()) !== f.sha256) bad.push(f.name); }
     say(r.ok && r.history && !bad.length ? `올린 때와 같습니다. 문서 내용, 이력, 첨부 ${d.files.length - far}개를 다시 계산해 확인했습니다.${far ? ` 드라이브로 옮긴 첨부 ${far}개는 매일 보관 작업이 확인합니다.` : ''}` : '올린 때와 다릅니다: ' + [!r.ok && '문서 내용', !r.history && '이력', ...bad].filter(Boolean).join(', ') + '. 관리자에게 알려 주십시오.'); } catch (x) { say(x.message); } })();
   if ('audit' in s) return run(async () => { aud = await rpc('audit', {}); });
+  if ('asktest' in s) return run(askTest, '연결되어 있습니다.');
+  if ('askoff' in s) return run(() => rpc('set_ask_key', { p_key: '' }), '열쇠를 지웠습니다.');
   if ('feedkey' in s) return run(async () => { feedKey = await rpc('new_feed_key', {}); }, '새 열쇠를 만들었습니다.');
   if ('addcc' in s || s.rmcc) {
     const old = tab === 'old', id = old ? O.doc.id : open, who = $('ccwho')?.value; if ('addcc' in s && !who) return say('참조할 사람을 골라 주십시오.');
